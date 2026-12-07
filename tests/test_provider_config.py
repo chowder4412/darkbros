@@ -1,0 +1,39 @@
+import unittest
+
+from provider_config import resolve_provider
+
+
+class ProviderConfigTests(unittest.TestCase):
+    def test_openrouter_keeps_legacy_deepseek_route(self):
+        config = resolve_provider(" OpenRouter ")
+
+        self.assertEqual(config["base_url"], "https://openrouter.ai/api/v1")
+        self.assertEqual(config["model_name"], "deepseek/deepseek-chat-v3-0324:free")
+        self.assertEqual(config["api_key_name"], "OPENROUTER_API_KEY")
+
+    def test_native_deepseek_uses_tool_compatible_non_thinking_mode(self):
+        config = resolve_provider("deepseek")
+
+        self.assertEqual(config["base_url"], "https://api.deepseek.com")
+        self.assertEqual(config["model_name"], "deepseek-flash")
+        self.assertEqual(config["extra_body"], {"thinking": {"type": "disabled"}})
+
+    def test_grok_uses_xai_openai_compatible_endpoint(self):
+        config = resolve_provider("grok")
+
+        self.assertEqual(config["base_url"], "https://api.x.ai/v1")
+        self.assertEqual(config["model_name"], "grok-4.7")
+        self.assertEqual(config["api_key_name"], "XAI_API_KEY")
+
+    def test_model_override_is_trimmed(self):
+        config = resolve_provider("grok", "  grok-custom  ")
+
+        self.assertEqual(config["model_name"], "grok-custom")
+
+    def test_unknown_provider_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "deepseek, grok, openrouter"):
+            resolve_provider("unknown")
+
+
+if __name__ == "__main__":
+    unittest.main()
