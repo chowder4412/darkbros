@@ -1,18 +1,23 @@
 """Provider endpoints and model defaults for Darkbros."""
 
+DEFAULT_PROVIDER = "grok"
+
 PROVIDERS = {
     "openrouter": {
+        "display_name": "OpenRouter",
         "base_url": "https://openrouter.ai/api/v1",
         "model_name": "deepseek/deepseek-chat-v3-0324:free",
         "api_key_name": "OPENROUTER_API_KEY",
     },
     "deepseek": {
+        "display_name": "DeepSeek",
         "base_url": "https://api.deepseek.com",
         "model_name": "deepseek-flash",
         "api_key_name": "DEEPSEEK_API_KEY",
         "extra_body": {"thinking": {"type": "disabled"}},
     },
     "grok": {
+        "display_name": "Grok (xAI)",
         "base_url": "https://api.x.ai/v1",
         "model_name": "grok-4.7",
         "api_key_name": "XAI_API_KEY",

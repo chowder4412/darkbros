@@ -8,7 +8,7 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from local_lab import LabOperationError, operation_plan, run_local_lab
-from provider_config import LEGACY_API_KEY_NAME, resolve_provider
+from provider_config import DEFAULT_PROVIDER, LEGACY_API_KEY_NAME, resolve_provider
 from rich.console import Console
 from rich.panel import Panel
 from rich.markdown import Markdown
@@ -38,7 +38,7 @@ _ENV_FILE = ".darkbros"
 load_dotenv(dotenv_path=_ENV_FILE)
 try:
     _PROVIDER_SETTINGS = resolve_provider(
-        os.getenv("DARKBROS_PROVIDER", "openrouter"),
+        os.getenv("DARKBROS_PROVIDER", DEFAULT_PROVIDER),
         os.getenv("DARKBROS_MODEL"),
     )
 except ValueError as error:
@@ -55,6 +55,7 @@ class Config:
 ############################ API Details ############################
 
     API_PROVIDER = _API_PROVIDER
+    PROVIDER_DISPLAY_NAME = _PROVIDER_SETTINGS["display_name"]
     BASE_URL = _PROVIDER_SETTINGS["base_url"]
     MODEL_NAME = _PROVIDER_SETTINGS["model_name"]
     EXTRA_BODY = _PROVIDER_SETTINGS.get("extra_body")
@@ -111,6 +112,22 @@ class UI:
         )
         self.console.print(
             Text("A dark fictional persona. A signal from the shadows.", style="dim white"),
+            justify="center",
+        )
+        self.console.print(
+            Text.assemble(
+                ("API provider: ", "dim white"),
+                (Config.PROVIDER_DISPLAY_NAME, "bold cyan"),
+                (" | model: ", "dim white"),
+                (Config.MODEL_NAME, "cyan"),
+            ),
+            justify="center",
+        )
+        self.console.print(
+            Text.assemble(
+                ("Configure API key: ", "dim white"),
+                (Config.API_KEY_NAME, "bold yellow"),
+            ),
             justify="center",
         )
         self.console.print()
@@ -608,7 +625,10 @@ class ChatApp:
         if not api_key:
             self.ui.display_message(
                 "Setup Required",
-                f"{Config.API_KEY_NAME} was not found for the configured provider.",
+                f"Provider: {Config.PROVIDER_DISPLAY_NAME}\n"
+                f"Model: {Config.MODEL_NAME}\n"
+                f"Required key: {Config.API_KEY_NAME}\n"
+                f"Add it to {Config.ENV_FILE} or configure it now.",
                 "yellow",
             )
             if self.ui.get_input("Configure it now? (y/n)").lower() in ['y', 'yes']:
@@ -659,7 +679,10 @@ class ChatApp:
         self.ui.display_banner()
         self.ui.display_message(
             "API Key Configuration",
-            "Enter the API key from your configured provider.",
+            f"Provider: {Config.PROVIDER_DISPLAY_NAME}\n"
+            f"Model: {Config.MODEL_NAME}\n"
+            f"Key variable: {Config.API_KEY_NAME}\n"
+            "Enter the API key from this provider.",
             "green",
         )
         # pwinput needs standard colorama codes for its prompt

@@ -153,11 +153,13 @@ If you prefer to install manually, follow these steps.
 Select a provider and optional model in the `.darkbros` file in the project directory. Restart Darkbros after changing these values:
 
 ```dotenv
-DARKBROS_PROVIDER=openrouter
+DARKBROS_PROVIDER=grok
 # Optional model override:
-# DARKBROS_MODEL=deepseek/deepseek-chat-v3-0324:free
-OPENROUTER_API_KEY=your_openrouter_key
+# DARKBROS_MODEL=grok-4.7
+XAI_API_KEY=your_xai_api_key
 ```
+
+Grok (xAI) is the default provider. The startup banner shows the active provider, model, and API-key variable to configure.
 
 Supported providers and defaults:
 
@@ -167,7 +169,7 @@ Supported providers and defaults:
 | `deepseek` | `deepseek-flash` | `DEEPSEEK_API_KEY` |
 | `grok` | `grok-4.7` | `XAI_API_KEY` |
 
-Set `DARKBROS_MODEL` to override a default with a model ID available to your account. On startup, Darkbros checks the selected model against the provider's model catalog. The OpenRouter default is a free DeepSeek route; availability and rate limits can change, so choose an available model explicitly if that route is no longer listed. Native DeepSeek requests disable thinking mode so the existing tool-calling flow can be used.
+Set `DARKBROS_MODEL` to override a default with a model ID available to your account. On startup, Darkbros checks the selected model against the provider's model catalog. The OpenRouter default is a free DeepSeek route; its availability and rate limits can change. Native DeepSeek requests disable thinking mode so the existing tool-calling flow can be used.
 
 For compatibility with existing installs, a key stored as `Darkbros-API` in `.darkbros` is still accepted as a fallback.
 

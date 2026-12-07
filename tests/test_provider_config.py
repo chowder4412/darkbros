@@ -1,9 +1,16 @@
 import unittest
 
-from provider_config import resolve_provider
+from provider_config import DEFAULT_PROVIDER, resolve_provider
 
 
 class ProviderConfigTests(unittest.TestCase):
+    def test_grok_is_the_default_provider(self):
+        config = resolve_provider(DEFAULT_PROVIDER)
+
+        self.assertEqual(config["provider"], "grok")
+        self.assertEqual(config["display_name"], "Grok (xAI)")
+        self.assertEqual(config["api_key_name"], "XAI_API_KEY")
+
     def test_openrouter_keeps_legacy_deepseek_route(self):
         config = resolve_provider(" OpenRouter ")
 
