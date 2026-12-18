@@ -2,11 +2,14 @@
 
 This directory contains the Homebrew formula for installing `darkbros` on **macOS** and **Linux** via `brew install`.
 
-## 1. Push and tag `v0.1.0` in `chowder4412/darkbros`
+## 1. Push the source and tag the release
+
+For future releases, substitute the new version and keep existing tags intact.
 
 ```bash
 git tag v0.1.0
-git push origin main --tags
+git push origin main
+git push origin refs/tags/v0.1.0
 ```
 
 ## 2. Compute the `sha256` of the release tarball
@@ -22,17 +25,15 @@ Invoke-WebRequest https://github.com/chowder4412/darkbros/archive/refs/tags/v0.1
 (Get-FileHash darkbros-v0.1.0.tar.gz -Algorithm SHA256).Hash.ToLower()
 ```
 
-Replace `REPLACE_WITH_TAG_TARBALL_SHA256` in `Formula/darkbros.rb` with that hash.
+Update the URL and `sha256` in `Formula/darkbros.rb` for the new tag. Update the tap's formula with the same values.
 
 ## 3. Publish `chowder4412/homebrew-tap`
 
-1. Create a public GitHub repository named `homebrew-tap` under `chowder4412`.
-2. Copy `Formula/darkbros.rb` into `Formula/darkbros.rb` in that repository and push to `main`.
+Copy `Formula/darkbros.rb` into the [tap repository](https://github.com/chowder4412/homebrew-tap) and push to `main`.
 
 ## 4. Install on macOS or Linux
 
 ```bash
-brew tap chowder4412/tap
-brew install darkbros
+brew install chowder4412/tap/darkbros
 darkbros
 ```

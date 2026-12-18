@@ -114,6 +114,13 @@ To use this framework, obtain an API key from one of the supported providers:
 
 ### :gear: Installation
 
+#### Homebrew on macOS or Linux
+
+```shell
+brew install chowder4412/tap/darkbros
+darkbros
+```
+
 #### Install the terminal command
 
 Install [pipx](https://pipx.pypa.io/stable/how-to/install-pipx.html), run `pipx ensurepath`, and reopen your terminal. From this repository's directory, run:
@@ -123,7 +130,7 @@ pipx install .
 darkbros
 ```
 
-Once the packaging changes are on the public GitHub branch, users with Git and pipx can install without cloning the repo themselves:
+Users with Git and pipx can install without cloning the repo themselves:
 
 ```shell
 pipx install "git+https://github.com/chowder4412/darkbros.git"
