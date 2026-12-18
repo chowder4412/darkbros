@@ -3,3 +3,7 @@ __pycache__/
 *.py[cod]
 .env
 .darkbros
+.darkbros-findings.sqlite3*
+build/
+dist/
+*.egg-info/

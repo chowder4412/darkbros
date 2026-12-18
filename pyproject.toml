@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "darkbros"
+version = "0.1.0"
+description = "A terminal chat client for compatible language model providers"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "LicenseRef-PUOL-1.0"
+license-files = ["LICENSE.txt"]
+dynamic = ["dependencies"]
+
+[project.scripts]
+darkbros = "Darkbros:main"
+
+[tool.setuptools]
+py-modules = ["Darkbros", "audit_reports", "local_lab", "project_audit", "provider_config"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}

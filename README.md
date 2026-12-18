@@ -114,7 +114,30 @@ To use this framework, obtain an API key from one of the supported providers:
 
 ### :gear: Installation
 
-We provide simple, one-command installation scripts for your convenience.
+#### Install the terminal command
+
+Install [pipx](https://pipx.pypa.io/stable/how-to/install-pipx.html), run `pipx ensurepath`, and reopen your terminal. From this repository's directory, run:
+
+```shell
+pipx install .
+darkbros
+```
+
+Once the packaging changes are on the public GitHub branch, users with Git and pipx can install without cloning the repo themselves:
+
+```shell
+pipx install "git+https://github.com/chowder4412/darkbros.git"
+```
+
+Use `pipx uninstall darkbros` to remove the command. Your provider settings remain in your home directory.
+
+#### Windows installer
+
+Run `Darkbros-<version>-windows-x64-setup.exe` and open **Darkbros** from the Start menu. The installer includes the Python runtime. Git and Python project checks require the respective tools on your PATH. Uninstall Darkbros through Windows Settings.
+
+**Release build (2026-12-18).** The Windows installer bundles the terminal client and adds Start menu and optional desktop shortcuts. To rebuild it on Windows with x64 Python 3.11+ and Inno Setup 6 installed, run `python -m pip install -r requirements.txt pyinstaller`, then `powershell -File packaging/build-windows.ps1 -InnoCompiler "C:\path\to\ISCC.exe"`. Setup is written to `dist/`.
+
+#### Run from a source checkout
 
 #### **Windows**
 1. Download the `install.bat` script from this repository.
@@ -150,7 +173,9 @@ If you prefer to install manually, follow these steps.
 
 ## :wrench: Configuration
 
-Select a provider and optional model in the `.darkbros` file in the project directory. Restart Darkbros after changing these values:
+The installed `darkbros` command saves provider settings in `~/.darkbros` (`%USERPROFILE%\.darkbros` on Windows). Choose **Configure API Key** from its main menu or edit that file directly. If you already configured a source checkout, you can copy its `.darkbros` file to your home directory if you don't already have one there.
+
+For manual configuration, set a provider and optional model:
 
 ```dotenv
 DARKBROS_PROVIDER=grok
@@ -177,11 +202,9 @@ For compatibility with existing installs, a key stored as `Darkbros-API` in `.da
 
 ## :eyes: Usage
 
-Start the application with this command:
+Start the installed app with `darkbros` from any directory. For local project checks, start it from the project folder you want to check.
 
-```bash
-python3 Darkbros.py
-```
+If you installed only the source dependencies, run `python Darkbros.py` from the checkout. That launcher uses the checkout's `.darkbros` file.
 
 The API key is requested when you start a chat and saved locally for future sessions.
 
@@ -196,6 +219,49 @@ Try `/humor 9` and `/profanity 2` for frequent jokes with little swearing. Each 
 Run Darkbros directly in the terminal you prefer, including VS Code's integrated terminal, Windows Command Prompt, macOS Terminal, or a Linux terminal. Darkbros stays in that same session; it does not open or redirect to another shell.
 
 For AI-assisted local checks, Darkbros can request Git status/diff checks, Python syntax compilation, or Python `unittest` discovery. It shows the command and project directory and requires your approval each time.
+
+### Windows apps and terminal
+
+Enter these commands at the main menu or inside chat:
+
+| Command | What it does |
+| --- | --- |
+| `/download Git.Git` | Download the installer through WinGet. |
+| `/install Git.Git` | Install the exact WinGet package from the community source. |
+| `/run notepad.exe` | Launch an executable on PATH. To launch another app, enter its full `.exe` path. |
+| `/terminal` | Open a Command Prompt in the current terminal. Type `exit` to return to Darkbros. |
+
+Darkbros previews the command and working directory. Enter `y` to approve or press Enter to decline. These actions work without an API key from the main menu, and their output stays in your terminal. WinGet commands require Windows App Installer.
+
+In chat, you can also ask in plain language to download or install Git, VS Code or PowerToys, or launch Notepad. Darkbros previews the same command and asks for approval. The model gets the outcome, while installer and terminal output stay local.
+
+### Offline source review
+
+From the project directory, pass the Python files you want to review:
+
+```shell
+darkbros --audit app.py src/client.py
+```
+
+From a source checkout, use `python Darkbros.py --audit app.py`. This check works without an API key, reads the files locally and reports locations without printing source lines. It flags syntax errors and selected patterns such as shell invocation and disabled TLS verification. Findings are leads for manual review. A clean result only means these checks found nothing.
+
+The audit exits with `0` when there are no review items, `1` when there are review items, and `2` when any file could not be reviewed.
+
+For debugging or bug bounty reporting, ask in chat with sanitized logs, a description of the observed behavior, or the program's published scope. Darkbros can help summarize evidence, explain impact and suggest fixes. Use only evidence you're authorized to share with your configured model provider.
+
+Try “Audit `app.py` and suggest fixes” to run an approved Python source review from chat. The model gets file locations and review notes. You can also ask for a patch proposal or to run the existing project checks.
+
+### Import and compare security reports
+
+From the project directory, import a `pip-audit` JSON report, a SARIF 2.1.0 report, or both:
+
+```shell
+darkbros --import-audit pip-audit.json codeql.sarif --audit-scope main-python
+```
+
+From a source checkout, replace `darkbros` with `python Darkbros.py`. The import runs offline without an API key. Darkbros stores snapshots in `.darkbros-findings.sqlite3` in the current directory and compares each scanner against its latest complete report in the same scope. Use separate scope names for different branches, scan configurations, or dependency environments.
+
+The summary separates new, still reported and no-longer-reported findings. A skipped package or SARIF report without a successful invocation is marked as incomplete and cannot clear earlier findings. “No longer reported” still needs verification. Runtime testing is outside this import. A successful import exits with `0`, including when findings are present. A failed import exits with `2`.
 
 ### :shield: Security learning lab
 

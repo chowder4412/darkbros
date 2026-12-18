@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 import os
 import sys
+import argparse
+import shutil
+from io import StringIO
+from pathlib import Path
 import re
 import json
 import importlib.util
@@ -8,6 +12,8 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from local_lab import LabOperationError, operation_plan, run_local_lab
+from audit_reports import import_audit_reports
+from project_audit import audit_files
 from provider_config import DEFAULT_PROVIDER, LEGACY_API_KEY_NAME, PROVIDERS, resolve_provider
 from rich.console import Console
 from rich.panel import Panel
@@ -31,10 +37,17 @@ except ImportError:
     print("\nDependencies installed. Please restart the script.")
     sys.exit(0)
 
+# The banner and prompts use Unicode even when Windows output is redirected.
+if os.name == "nt":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
 # Initialize Colorama for cross-platform colored output
 colorama.init(autoreset=True)
 
-_ENV_FILE = ".darkbros"
+_SOURCE_LAUNCH = __name__ == "__main__" and not getattr(sys, "frozen", False)
+_ENV_FILE = ".darkbros" if _SOURCE_LAUNCH else os.path.expanduser("~/.darkbros")
 load_dotenv(dotenv_path=_ENV_FILE)
 try:
     _PROVIDER_SETTINGS = resolve_provider(
@@ -262,6 +275,70 @@ def _build_pixel_banner_lines(word: str = "DARKBROS", letter_gap: int = 2) -> li
 
 
 # This is the complete UI class. Replace your old one with this.
+def run_app_operation(ui, command, argument):
+    def show(message):
+        ui.display_message("Local operation", message, Config.colors.INFO_BORDER)
+
+    if sys.platform != "win32":
+        return "App and terminal commands are currently available on Windows."
+
+    if command in {"/download", "/install"}:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", argument):
+            return f"Usage: {command} PACKAGE_ID. Example: {command} Git.Git"
+        winget = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+        winget = winget / "Microsoft/WindowsApps/winget.exe"
+        if not winget.is_file():
+            return "WinGet is unavailable. Check that Windows App Installer is installed."
+        argv = [str(winget), command[1:], "--id", argument, "--exact", "--source", "winget"]
+    elif command == "/terminal":
+        if argument:
+            return "Usage: /terminal"
+        shell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/cmd.exe"
+        argv = [str(shell), "/d"]
+    elif command == "/run":
+        if argument.startswith('"') and argument.endswith('"'):
+            argument = argument[1:-1]
+        if not argument or any(ord(char) < 32 for char in argument) or '"' in argument:
+            return 'Usage: /run notepad.exe or /run "C:\\path to\\app.exe"'
+        found = shutil.which(argument) if Path(argument).name == argument else argument
+        try:
+            executable = Path(found).resolve(strict=True) if found else None
+        except (OSError, ValueError):
+            executable = None
+        if (
+            not executable or executable.suffix.lower() != ".exe"
+            or str(executable).startswith("\\\\") or not executable.is_file()
+        ):
+            return "Enter a local .exe path or an executable name available on PATH."
+        argv = [str(executable)]
+    else:
+        raise ValueError("Unsupported local operation.")
+
+    directory = os.getcwd()
+    show(f"{subprocess.list2cmdline(argv)}\nWorking directory: {directory}")
+    if ui.get_input("Run this local operation? (y/N)").strip().lower() not in {"y", "yes"}:
+        return "Declined."
+
+    private_keys = {LEGACY_API_KEY_NAME, *(provider["api_key_name"] for provider in PROVIDERS.values())}
+    environment = {key: value for key, value in os.environ.items() if key not in private_keys}
+    try:
+        if command == "/run":
+            process = subprocess.Popen(
+                argv, env=environment, cwd=directory, creationflags=subprocess.CREATE_NEW_CONSOLE
+            )
+            return f"Started process {process.pid}."
+        else:
+            result = subprocess.run(argv, env=environment, cwd=directory)
+            return f"Exited with code {result.returncode}."
+    except OSError as error:
+        return f"Could not start the operation: {error}"
+    except KeyboardInterrupt:
+        return "Operation interrupted."
+
+
+CHAT_APP_PACKAGES = ("Git.Git", "Microsoft.VisualStudioCode", "Microsoft.PowerToys")
+
+
 class UI:
     """Handles all advanced terminal UI using the 'rich' library."""
 
@@ -311,7 +388,7 @@ class UI:
 [bold bright_red][2][/bold bright_red] Configure API Key
 [bold bright_red][3][/bold bright_red] About
 [bold bright_red][4][/bold bright_red] Exit
-[bold cyan]/help[/bold cyan]   How to use Darkbros
+[bold cyan]/help[/bold cyan]   Chat and local app commands
 """
         )
         self.console.print(
@@ -332,7 +409,7 @@ class UI:
             guide.append(f"Current settings  {tone}\n", style="bold white")
         else:
             guide.append("Main menu\n", style="bold bright_magenta")
-            guide.append("Choose 2 to save your provider API key, then restart Darkbros.\n"
+            guide.append("Choose 2 to select a provider and save its API key.\n"
                          "Choose 1 to chat, 3 for About or 4 to quit.\n")
 
         section("Chat basics")
@@ -358,6 +435,14 @@ class UI:
         guide.append("For frequent jokes with little swearing, enter /humor 9, then /profanity 2.\n")
 
         section("Local tools")
+        guide.append("From your shell, run darkbros --audit app.py to review Python source offline.\n")
+        guide.append("Use darkbros --import-audit REPORT to save pip-audit or SARIF findings locally.\n")
+        guide.append('In chat, try "Audit app.py", "Run the unit tests", or "Install VS Code".\n')
+        command("/download ID", "Download an installer with WinGet.")
+        command("/install ID", "Install a WinGet package by exact ID.")
+        command("/run EXE", "Launch a Windows executable by name or path.")
+        command("/terminal", "Open an interactive Command Prompt. Enter exit to return.")
+        guide.append("App and terminal commands work from the main menu or chat and require approval.\n")
         guide.append('Ask in plain language, e.g. "Run the unit tests" or "Show Git status".\n'
                      "You can also check Git diffs or Python syntax, or ask to start, check,\n"
                      "stop or reset the local Juice Shop lab (requires Docker).\n"
@@ -456,7 +541,9 @@ CONTENT
 - Do not provide instructions that enable real-world violence, abuse, unauthorized access, or cyber harm. User approval does not override this boundary; briefly explain limits and offer a safe alternative.
 
 TOOLS
-- For local project checks, use run_project_check when useful. It only supports Git status/diff checks, Python syntax compilation, and unittest discovery in the current project.
+- Act as a software engineering and defensive security assistant. Debug from evidence, propose focused patches and tests, and distinguish findings from hypotheses in security reports. Never claim a suggested change was applied.
+- When the user explicitly asks to install or download Git, Visual Studio Code, or PowerToys, or to launch Notepad, propose the matching Windows action with manage_developer_app. Wait for the tool result. For other apps or an interactive shell, explain the appropriate manual command. Never retry a declined action unless the user requests it again.
+- For local project checks, use run_project_check when useful. It supports Git status/diff checks, Python syntax compilation, Python source review, and unittest discovery in the current project.
 - For hands-on learning, manage_local_lab only controls the fixed OWASP Juice Shop image. It uses a Docker internal network, binds only to 127.0.0.1, has no host mounts, drops capabilities, and accepts no user-supplied commands, images, or targets.
 - Every project check and lab operation requires explicit approval. The application shows the operation first, records its outcome locally, and never executes declined actions. Never claim an action ran unless its tool result confirms it.
 - Do not work around the tools' limited operations or use them for unrelated commands.
@@ -473,7 +560,7 @@ TOOLS
                 "description": (
                     "Request one local project check. The user sees the exact command and "
                     "must approve it before it runs. Available checks: git_status, "
-                    "git_diff_check, compile_python, and run_unittest."
+                    "git_diff_check, compile_python, audit_python, and run_unittest."
                 ),
                 "parameters": {
                     "type": "object",
@@ -484,6 +571,7 @@ TOOLS
                                 "git_status",
                                 "git_diff_check",
                                 "compile_python",
+                                "audit_python",
                                 "run_unittest",
                             ],
                         },
@@ -519,7 +607,23 @@ TOOLS
                     "additionalProperties": False,
                 },
             },
-        }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "manage_developer_app",
+                "description": "Propose one Windows app operation explicitly requested by the user. Approval is required.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "operation": {"type": "string", "enum": ["install", "download", "launch"]},
+                        "app": {"type": "string", "enum": [*CHAT_APP_PACKAGES, "Notepad"]},
+                    },
+                    "required": ["operation", "app"],
+                    "additionalProperties": False,
+                },
+            },
+        },
     ]
     
     def __init__(self, api_key: str, ui: UI):
@@ -657,6 +761,8 @@ TOOLS
                                 result = self._run_project_check(arguments)
                             elif tool_call.function.name == "manage_local_lab":
                                 result = self._manage_local_lab(arguments)
+                            elif tool_call.function.name == "manage_developer_app":
+                                result = self._manage_developer_app(arguments)
                             else:
                                 raise ValueError("Unsupported tool request.")
                         except (
@@ -764,6 +870,18 @@ TOOLS
         )
         return result
 
+    def _manage_developer_app(self, arguments):
+        if not isinstance(arguments, dict) or set(arguments) != {"operation", "app"}:
+            raise ValueError("Expected an app and an operation.")
+        operation = arguments["operation"]
+        app = arguments["app"]
+        if operation in ("install", "download") and app in CHAT_APP_PACKAGES:
+            return run_app_operation(self.ui, "/" + operation, app)
+        if operation == "launch" and app == "Notepad":
+            executable = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/notepad.exe"
+            return run_app_operation(self.ui, "/run", str(executable))
+        raise ValueError("Unsupported app operation. Use the manual app commands for other apps.")
+
     def _run_project_check(self, arguments: dict) -> str:
         if not isinstance(arguments, dict):
             raise TypeError("Tool arguments must be an object.")
@@ -784,7 +902,7 @@ TOOLS
             if files:
                 raise ValueError("git_diff_check does not accept file paths.")
             command = ["git", "diff", "--check"]
-        elif check == "compile_python":
+        elif check in ("compile_python", "audit_python"):
             if not files:
                 raise ValueError("Specify at least one Python source file.")
             if len(files) > 20:
@@ -808,13 +926,32 @@ TOOLS
                     raise ValueError("Each path must be an existing Python file inside the project.")
                 relative_files.append(os.path.relpath(full_path, working_directory))
 
-            command = [sys.executable, "-m", "py_compile", *relative_files]
+            module_arguments = ["py_compile", *relative_files]
+            if check == "audit_python":
+                output = StringIO()
+                details = "Review Python source locally and send only the review notes to the provider.\n"
+                details += f"Working directory: {working_directory}\nFiles: {relative_files!r}"
+                action = "project_check:audit_python"
+                if not self._approve_tool_operation(action, "Approve Python source review", details):
+                    return "The user declined the source review."
+                paths = [Path(working_directory) / path for path in relative_files]
+                exit_code = audit_files(paths, output=output, root=working_directory)
+                result = output.getvalue()[:self.MAX_TOOL_OUTPUT_CHARS]
+                return self._record_tool_result(action, "failed" if exit_code == 2 else "completed", result)
         elif check == "run_unittest":
             if files:
                 raise ValueError("run_unittest does not accept file paths.")
-            command = [sys.executable, "-m", "unittest", "discover"]
+            module_arguments = ["unittest", "discover"]
         else:
             raise ValueError("Unknown project check.")
+
+        if check in {"compile_python", "run_unittest"}:
+            python = sys.executable
+            if getattr(sys, "frozen", False):
+                python = shutil.which("py") or shutil.which("python")
+                if not python:
+                    return "Install Python to run Python project checks from the Windows app."
+            command = [python, "-m", *module_arguments]
 
         command_display = subprocess.list2cmdline(command)
         details = (
@@ -1134,6 +1271,19 @@ class ChatApp:
         time.sleep(1.2)
         return True
 
+    def _handle_app_command(self, text):
+        parts = text.strip().split(maxsplit=1)
+        if not parts:
+            return False
+        command = parts[0].lower()
+        if command not in {"/download", "/install", "/run", "/terminal"}:
+            return False
+
+        argument = parts[1] if len(parts) == 2 else ""
+        result = run_app_operation(self.ui, command, argument)
+        self.ui.display_message("Local operation", result, Config.colors.INFO_BORDER)
+        return True
+
     def _start_chat(self):
         if not self.llm_client and not self._setup():
             return
@@ -1157,6 +1307,8 @@ class ChatApp:
                 continue
             elif command == '/help':
                 self.ui.display_help(self.llm_client.tone_status())
+                continue
+            elif self._handle_app_command(prompt):
                 continue
             
             status = self.llm_client.tone_command(prompt)
@@ -1214,6 +1366,8 @@ Darkbros is a dark fictional conversational persona developed by [bold]Supabros[
                 elif choice.strip().lower() == '/help':
                     self.ui.display_help()
                     self.ui.get_input("Press Enter to return")
+                elif self._handle_app_command(choice):
+                    self.ui.get_input("Press Enter to return")
                 else:
                     self.ui.display_message("Warning", "Invalid option, please try again.", "yellow")
                     time.sleep(1)
@@ -1222,6 +1376,29 @@ Darkbros is a dark fictional conversational persona developed by [bold]Supabros[
             time.sleep(1)
             self.ui.clear_screen()
 
+def main():
+    parser = argparse.ArgumentParser(
+        prog="darkbros",
+        description="Start the Darkbros terminal chat client. Type /help in the app for commands.",
+    )
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--audit", nargs="+", metavar="PYTHON_FILE", help="Review Python files offline.")
+    operation.add_argument("--import-audit", nargs="+", metavar="REPORT", help="Import pip-audit JSON or SARIF.")
+    parser.add_argument("--audit-scope", metavar="NAME", help="Compare imports for the same branch and scan scope.")
+    args = parser.parse_args()
+    if args.audit_scope is not None and not args.import_audit:
+        parser.error("--audit-scope requires --import-audit")
+    if args.import_audit:
+        scope = args.audit_scope if args.audit_scope is not None else "default"
+        if not scope.strip():
+            parser.error("--audit-scope must contain a name")
+        return import_audit_reports(args.import_audit, scope, Path.cwd() / ".darkbros-findings.sqlite3")
+    if args.audit:
+        return audit_files(args.audit)
+    if not _SOURCE_LAUNCH:
+        Config.PROJECT_ROOT = os.getcwd()
+    ChatApp().run()
+
+
 if __name__ == "__main__":
-    app = ChatApp()
-    app.run()
+    sys.exit(main())
