@@ -14,7 +14,7 @@ class ToneTests(unittest.TestCase):
             self.client = LLMClient("test", self.ui)
 
     def test_modes_preserve_conversation(self):
-        self.assertEqual(self.client.tone_command("/tone"), "/chaos | humor 8/10 | profanity 7/10")
+        self.assertEqual(self.client.tone_command("/tone"), "/chaos | humor 8/10 | profanity 10/10")
         message = {"role": "user", "content": "hello"}
         self.client.history.append(message)
         for mode, description in LLMClient.MODES.items():
@@ -69,7 +69,7 @@ class ToneTests(unittest.TestCase):
         create = self.client.client.chat.completions.create
         create.return_value.choices = [Mock(message=Mock(tool_calls=[], content="hi"))]
         app._start_chat()
-        self.ui.display_help.assert_called_once_with("/chaos | humor 8/10 | profanity 7/10")
+        self.ui.display_help.assert_called_once_with("/chaos | humor 8/10 | profanity 10/10")
         create.assert_called_once()
         messages = create.call_args.kwargs["messages"]
         self.assertIn(LLMClient.MODES["dirty"], messages[0]["content"])

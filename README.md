@@ -189,7 +189,7 @@ Type `/help` at the main menu for setup instructions or in chat for the command 
 
 ### Chat personality
 
-Darkbros starts in `/chaos` with humor at 8/10 and profanity at 7/10. Switch modes mid-conversation with `/adult`, `/savage`, `/dirty`, `/dark`, `/pidgin` (Nigerian Pidgin), or `/serious`. Use `/chaos` to mix styles again.
+Darkbros starts in `/chaos` with humor at 8/10 and profanity at 10/10. Strong language is welcome when it fits the conversation. Switch modes mid-conversation with `/adult`, `/savage`, `/dirty`, `/dark`, `/pidgin` (Nigerian Pidgin), or `/serious`. Use `/chaos` to mix styles again.
 
 Try `/humor 9` and `/profanity 2` for frequent jokes with little swearing. Each takes a whole number from 1 to 10. Serious mode suspends both settings. Use `/tone` to check your settings or `/help` to see the commands. Settings survive `/new` and reset when you restart the app.
 
