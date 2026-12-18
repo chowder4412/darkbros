@@ -1,6 +1,6 @@
 """Provider endpoints and model defaults for Darkbros."""
 
-DEFAULT_PROVIDER = "grok"
+DEFAULT_PROVIDER = "groq"
 
 PROVIDERS = {
     "openrouter": {
@@ -21,6 +21,30 @@ PROVIDERS = {
         "base_url": "https://api.x.ai/v1",
         "model_name": "grok-4.7",
         "api_key_name": "XAI_API_KEY",
+    },
+    "groq": {
+        "display_name": "Groq",
+        "base_url": "https://api.groq.com/openai/v1",
+        "model_name": "openai/gpt-oss-120b",
+        "api_key_name": "GROQ_API_KEY",
+    },
+    "gemini": {
+        "display_name": "Gemini (Google)",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "model_name": "gemini-2.5-flash",
+        "api_key_name": "GEMINI_API_KEY",
+    },
+    "claude": {
+        "display_name": "Claude (Anthropic)",
+        "base_url": "https://api.anthropic.com/v1/",
+        "model_name": "claude-sonnet-4-20250514",
+        "api_key_name": "ANTHROPIC_API_KEY",
+    },
+    "openai": {
+        "display_name": "OpenAI",
+        "base_url": "https://api.openai.com/v1",
+        "model_name": "gpt-4o",
+        "api_key_name": "OPENAI_API_KEY",
     },
 }
 

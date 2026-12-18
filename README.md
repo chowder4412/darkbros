@@ -89,7 +89,7 @@ Access to our private model is exclusive. To inquire about services and pricing,
 ## :dart: Features
 
 - **Powerful AI Conversations:** Get intelligent and context-aware answers to your queries.
-- **Dark Fictional Voice:** Blunt language, macabre humor, and eerie atmosphere for conversation and roleplay.
+- **18+ chat** defaults to strong language, innuendo and gallows humor. Ask Darkbros to keep it clean or skip the jokes whenever you like. The exact tone varies by model.
 - **Security Learning:** Discuss secure coding, defensive reviews, detection, remediation, and responsible vulnerability reports.
 - **Isolated Training Lab:** Approval-gated start, status, stop, and reset controls for a fixed local OWASP Juice Shop container.
 - **Easy-to-Use CLI:** A clean and simple command-line interface for smooth interaction.
@@ -184,6 +184,14 @@ python3 Darkbros.py
 ```
 
 The API key is requested when you start a chat and saved locally for future sessions.
+
+Type `/help` at the main menu for setup instructions or in chat for the command guide and your current settings. Help works locally, even before you configure an API key.
+
+### Chat personality
+
+Darkbros starts in `/chaos` with humor at 8/10 and profanity at 7/10. Switch modes mid-conversation with `/adult`, `/savage`, `/dirty`, `/dark`, `/pidgin` (Nigerian Pidgin), or `/serious`. Use `/chaos` to mix styles again.
+
+Try `/humor 9` and `/profanity 2` for frequent jokes with little swearing. Each takes a whole number from 1 to 10. Serious mode suspends both settings. Use `/tone` to check your settings or `/help` to see the commands. Settings survive `/new` and reset when you restart the app.
 
 Run Darkbros directly in the terminal you prefer, including VS Code's integrated terminal, Windows Command Prompt, macOS Terminal, or a Linux terminal. Darkbros stays in that same session; it does not open or redirect to another shell.
 

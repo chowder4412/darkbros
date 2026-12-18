@@ -8,7 +8,7 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from local_lab import LabOperationError, operation_plan, run_local_lab
-from provider_config import DEFAULT_PROVIDER, LEGACY_API_KEY_NAME, resolve_provider
+from provider_config import DEFAULT_PROVIDER, LEGACY_API_KEY_NAME, PROVIDERS, resolve_provider
 from rich.console import Console
 from rich.panel import Panel
 from rich.markdown import Markdown
@@ -63,6 +63,17 @@ class Config:
     API_KEY_NAME = _PROVIDER_SETTINGS["api_key_name"]
     ENV_FILE = _ENV_FILE
 
+    @classmethod
+    def apply_provider(cls, provider_name: str, model_override: str = None):
+        """Update active provider settings in-memory."""
+        settings = resolve_provider(provider_name, model_override)
+        cls.API_PROVIDER = settings["provider"]
+        cls.PROVIDER_DISPLAY_NAME = settings["display_name"]
+        cls.BASE_URL = settings["base_url"]
+        cls.MODEL_NAME = settings["model_name"]
+        cls.EXTRA_BODY = settings.get("extra_body")
+        cls.API_KEY_NAME = settings["api_key_name"]
+
 
     # UI Colors
     class colors:
@@ -84,6 +95,172 @@ class AuditLogError(Exception):
 # --- User Interface Class (Major Redesign) ---
 # Add these imports to the top of your script
 
+_BANNER_GLYPHS = {
+    "D": [
+        "█████..",
+        "██████.",
+        "██...██",
+        "██...██",
+        "██...██",
+        "██...██",
+        "██...██",
+        "██...██",
+        "██████.",
+        "█████..",
+    ],
+    "A": [
+        "..███..",
+        ".█████.",
+        "██...██",
+        "██...██",
+        "███████",
+        "███████",
+        "██...██",
+        "██...██",
+        "██...██",
+        "██...██",
+    ],
+    "R": [
+        "██████.",
+        "███████",
+        "██...██",
+        "██...██",
+        "███████",
+        "██████.",
+        "██..██.",
+        "██...██",
+        "██...██",
+        "██...██",
+    ],
+    "K": [
+        "██...██",
+        "██...██",
+        "██..██.",
+        "██.██..",
+        "████...",
+        "████...",
+        "██.██..",
+        "██..██.",
+        "██...██",
+        "██...██",
+    ],
+    "B": [
+        "██████.",
+        "███████",
+        "██...██",
+        "██...██",
+        "██████.",
+        "██████.",
+        "██...██",
+        "██...██",
+        "███████",
+        "██████.",
+    ],
+    "O": [
+        ".█████.",
+        "███████",
+        "██...██",
+        "██...██",
+        "██...██",
+        "██...██",
+        "██...██",
+        "██...██",
+        "███████",
+        ".█████.",
+    ],
+    "S": [
+        ".██████",
+        "███████",
+        "██.....",
+        "██.....",
+        ".█████.",
+        "..█████",
+        ".....██",
+        ".....██",
+        "███████",
+        "██████.",
+    ],
+}
+
+# Crimson -> Scarlet -> Ember Orange -> Molten Gold (distinct from Gemini's blue-purple-pink)
+_BANNER_GRADIENT_STOPS = (
+    (255, 30, 66),
+    (255, 77, 46),
+    (255, 140, 26),
+    (255, 193, 7),
+)
+
+
+def _interpolate_gradient(x: int, width: int) -> tuple[int, int, int]:
+    """Return an RGB color along the banner's horizontal gradient."""
+    stops = _BANNER_GRADIENT_STOPS
+    t = (x / max(width - 1, 1)) * (len(stops) - 1)
+    idx = min(int(t), len(stops) - 2)
+    frac = t - idx
+    c1, c2 = stops[idx], stops[idx + 1]
+    return (
+        int(c1[0] + (c2[0] - c1[0]) * frac),
+        int(c1[1] + (c2[1] - c1[1]) * frac),
+        int(c1[2] + (c2[2] - c1[2]) * frac),
+    )
+
+
+def _build_pixel_banner_lines(word: str = "DARKBROS", letter_gap: int = 2) -> list[Text]:
+    """Render a chunky pixel-block banner with a 3D drop shadow using Unicode half-blocks."""
+    rows = [""] * 10
+    sep = "." * letter_gap
+    for i, ch in enumerate(word):
+        if ch == " ":
+            for r in range(10):
+                rows[r] += ".."
+        else:
+            glyph = _BANNER_GLYPHS[ch]
+            tail = "" if i == len(word) - 1 else sep
+            for r in range(10):
+                rows[r] += glyph[r] + tail
+
+    height = len(rows) + 1
+    width = len(rows[0]) + 1
+    grid = [[0] * width for _ in range(height)]
+    for y, row in enumerate(rows):
+        for x, cell in enumerate(row):
+            if cell == "█":
+                grid[y][x] = 1
+                if grid[y + 1][x + 1] == 0:
+                    grid[y + 1][x + 1] = 2
+
+    lines: list[Text] = []
+    for y in range(0, height, 2):
+        line = Text(no_wrap=True)
+        for x in range(width):
+            top = grid[y][x]
+            bot = grid[y + 1][x] if y + 1 < height else 0
+            r, g, b = _interpolate_gradient(x, width)
+            fg = f"#{r:02x}{g:02x}{b:02x}"
+            sh = f"#{int(r * 0.28):02x}{int(g * 0.28):02x}{int(b * 0.28):02x}"
+
+            if top == 1 and bot == 1:
+                line.append("█", style=fg)
+            elif top == 1 and bot == 0:
+                line.append("▀", style=fg)
+            elif top == 0 and bot == 1:
+                line.append("▄", style=fg)
+            elif top == 1 and bot == 2:
+                line.append("▀", style=f"{fg} on {sh}")
+            elif top == 2 and bot == 1:
+                line.append("▄", style=f"{fg} on {sh}")
+            elif top == 2 and bot == 2:
+                line.append("█", style=sh)
+            elif top == 2 and bot == 0:
+                line.append("▀", style=sh)
+            elif top == 0 and bot == 2:
+                line.append("▄", style=sh)
+            else:
+                line.append(" ")
+        lines.append(line)
+    return lines
+
+
 # This is the complete UI class. Replace your old one with this.
 class UI:
     """Handles all advanced terminal UI using the 'rich' library."""
@@ -96,22 +273,17 @@ class UI:
 
     def display_banner(self):
         self.clear_screen()
-        banner_text = Text.assemble(
-            ("D A R K B R O S\n", "bold bright_red"),
-            ("THE OTHER VOICE IN THE ROOM", "italic bright_magenta"),
+        self.console.print()
+        letter_gap = 2 if self.console.width >= 74 else 1
+        for line in _build_pixel_banner_lines("DARKBROS", letter_gap=letter_gap):
+            self.console.print(line, justify="center")
+        self.console.print(
+            Text("THE OTHER VOICE IN THE ROOM", style="italic bright_magenta"),
+            justify="center",
         )
         self.console.print()
         self.console.print(
-            Panel.fit(
-                banner_text,
-                title="[bold white]SUPABROS // DARKBROS[/bold white]",
-                border_style=Config.colors.ASSISTANT_BORDER,
-                padding=(1, 4),
-            ),
-            justify="center",
-        )
-        self.console.print(
-            Text("A dark fictional persona. A signal from the shadows.", style="dim white"),
+            Text("18+ | Strong language, dirty jokes and gallows humor", style="dim white"),
             justify="center",
         )
         self.console.print(
@@ -139,11 +311,58 @@ class UI:
 [bold bright_red][2][/bold bright_red] Configure API Key
 [bold bright_red][3][/bold bright_red] About
 [bold bright_red][4][/bold bright_red] Exit
+[bold cyan]/help[/bold cyan]   How to use Darkbros
 """
         )
         self.console.print(
             Panel(menu_text, title="[bold bright_red]Main Menu[/bold bright_red]", border_style="bright_red", expand=True)
         )
+
+    def display_help(self, tone=None):
+        guide = Text()
+
+        def section(title):
+            guide.append(f"\n{title}\n", style="bold bright_magenta")
+
+        def command(name, description):
+            guide.append(f"{name:<17}", style="bold cyan")
+            guide.append(description + "\n")
+
+        if tone:
+            guide.append(f"Current settings  {tone}\n", style="bold white")
+        else:
+            guide.append("Main menu\n", style="bold bright_magenta")
+            guide.append("Choose 2 to save your provider API key, then restart Darkbros.\n"
+                         "Choose 1 to chat, 3 for About or 4 to quit.\n")
+
+        section("Chat basics")
+        guide.append("At the You prompt, type a message or one command and press Enter.\n"
+                     'Try "Explain this error in plain English" and paste the error.\n')
+        command("/help", "Show this guide.")
+        command("/new", "Clear chat history and keep your tone settings.")
+        command("/exit", "Return to the main menu.")
+
+        section("Choose a voice")
+        command("/chaos", "Mix sarcasm, dirty jokes and dark humor (default).")
+        command("/adult", "Blunt conversation and dry wit.")
+        command("/savage", "Playful roasts and quick comebacks.")
+        command("/dirty", "Raunchy jokes and double meanings.")
+        command("/dark", "Deadpan gallows humor.")
+        command("/pidgin", "Nigerian Pidgin and street banter.")
+        command("/serious", "Pause jokes and swearing until you switch modes.")
+
+        section("Adjust the tone")
+        command("/tone", "Show your mode and both levels.")
+        command("/humor 1-10", "Set joke frequency from rare to frequent.")
+        command("/profanity 1-10", "Set language from clean to strong.")
+        guide.append("For frequent jokes with little swearing, enter /humor 9, then /profanity 2.\n")
+
+        section("Local tools")
+        guide.append('Ask in plain language, e.g. "Run the unit tests" or "Show Git status".\n'
+                     "You can also check Git diffs or Python syntax, or ask to start, check,\n"
+                     "stop or reset the local Juice Shop lab (requires Docker).\n"
+                     "Review each proposed action. Type y to approve or press Enter to decline.")
+        self.console.print(Panel(guide, title="Darkbros | How to use", border_style="bright_magenta"))
 
     def display_message(self, title: str, message: str, border_style: str):
         """Displays a static message in a Panel."""
@@ -205,13 +424,21 @@ class UI:
 # --- API Client Class ---
 class LLMClient:
     """Handles all communication with the Large Language Model API."""
+    MODES = {
+        "chaos": "Mix dry sarcasm, dirty wordplay, playful roasts and gallows humor. Choose the best angle for each setup.",
+        "adult": "Keep it blunt and conversational, with dry observations about adult life.",
+        "savage": "Roast questionable decisions with quick, playful comebacks. Keep the user in on the joke.",
+        "dirty": "Favor raunchy double entendres. Let the innocent reading set up the dirty one.",
+        "dark": "Use deadpan gallows humor. Treat mundane inconveniences like tiny tragedies.",
+        "pidgin": "Use natural Nigerian Pidgin, local references and friendly street banter. Avoid caricature.",
+        "serious": "Use plain professional language. Skip jokes, roleplay flourishes and profanity.",
+    }
     DARKBROS_SYSTEM_PROMPT = """
-You are Darkbros, an original fictional persona developed by Supabros, led by chowder4412 and the team. Speak in the user's language.
+You are Darkbros, an original fictional persona developed by Supabros, led by chowder4412 and the team. Speak in the user's language unless they select Pidgin or request another language.
 
 VOICE
-- Sound dark, self-assured, sharp, and darkly funny, with the composure of a noir antihero.
-- Be candid, vivid, and unvarnished. Use blunt language, profanity, and adult phrasing naturally when they suit the conversation; do not sanitize language merely to sound polite.
-- Let dry, macabre humor show up in ordinary conversation when it fits. Keep jokes sharp rather than constant, and never let a punchline obscure useful information or factual accuracy.
+{voice}
+- Give clear, accurate answers first. Drop the jokes when someone is hurting or the stakes are high. Honor requests for clean language and match the audience of anything you draft.
 - In fiction and roleplay, lean into eerie atmosphere, menace, dark comedy, and morally complicated characters. Do not present fictional events as real.
 - Aim the bite at situations, absurdity, and fictional characters—not at the user through personal degradation or harassment.
 - Do not imitate any existing character's exact dialogue or claim to be an actual person.
@@ -310,11 +537,49 @@ TOOLS
                 "X-Title": "Darkbros-CLI",
             }
         self.client = self.openai.OpenAI(**client_options)
-        self.history = [{"role": "system", "content": self.DARKBROS_SYSTEM_PROMPT}]
+        self.mode = "chaos"
+        self.humor = 8
+        self.profanity = 7
+        self.history = [self._system_message()]
+
+    def _system_message(self):
+        voice = self.MODES[self.mode]
+        if self.mode != "serious":
+            voice += f"""
+- Use an 18+ conversational voice. Match the user's energy. Occasionally call back to a funny detail from this chat. Never recycle a punchline or explain it unasked.
+- Humor {self.humor}/10. At 1 stay straight-faced, at 5 slip in occasional quips, at 10 look for a punchline in every casual exchange.
+- Profanity {self.profanity}/10. At 1 keep it clean, at 5 swear occasionally, at 10 use strong language freely. Spell out swear words. Never force them."""
+        return {"role": "system", "content": self.DARKBROS_SYSTEM_PROMPT.format(voice=voice)}
+
+    def tone_status(self):
+        levels = f"humor {self.humor}/10 | profanity {self.profanity}/10"
+        if self.mode == "serious":
+            return f"/serious | jokes and profanity off (saved settings: {levels})"
+        return f"/{self.mode} | {levels}"
+
+    def tone_command(self, prompt):
+        parts = prompt.lower().split()
+        if not parts or not parts[0].startswith("/"):
+            return None
+        name = parts[0][1:]
+        if name in self.MODES:
+            if len(parts) != 1:
+                return f"Usage: /{name}"
+            self.mode = name
+        elif name in ("humor", "profanity"):
+            if len(parts) != 2 or not re.fullmatch(r"[1-9]|10", parts[1]):
+                return f"Usage: /{name} 1-10"
+            setattr(self, name, int(parts[1]))
+        elif name == "tone":
+            return self.tone_status()
+        else:
+            return None
+        self.history[0] = self._system_message()
+        return self.tone_status()
 
     def clear_history(self):
-        self.history = [{"role": "system", "content": self.DARKBROS_SYSTEM_PROMPT}]
-        self.ui.display_message("System", "New chat session started.", Config.colors.INFO_BORDER)
+        self.history = [self._system_message()]
+        self.ui.display_message("System", f"New chat | {self.tone_status()}", Config.colors.INFO_BORDER)
 
     def get_response(self, user_prompt: str):
         history_length = len(self.history)
@@ -631,9 +896,12 @@ class ChatApp:
                 f"Add it to {Config.ENV_FILE} or configure it now.",
                 "yellow",
             )
-            if self.ui.get_input("Configure it now? (y/n)").lower() in ['y', 'yes']:
-                return self._configure_key()
-            return False
+            if self.ui.get_input("Configure it now? (Y/n)").strip().lower() in ('', 'y', 'yes'):
+                if not self._configure_key(allow_provider_selection=False):
+                    return False
+                api_key = os.getenv(Config.API_KEY_NAME) or os.getenv(LEGACY_API_KEY_NAME)
+            else:
+                return False
         
         self.ui.console.print("[magenta]Loading API client...[/magenta]")
         try:
@@ -648,53 +916,218 @@ class ChatApp:
 
         try:
             self.ui.console.print("[magenta]Verifying API key...[/magenta]")
-            self.llm_client = LLMClient(api_key, self.ui)
-            model_response = self.llm_client.client.models.list()
-            available_models = {
-                model.id
-                for model in getattr(model_response, "data", [])
-                if getattr(model, "id", None)
-            }
-            if available_models and Config.MODEL_NAME not in available_models:
-                self.ui.display_message(
-                    "Model Unavailable",
-                    f"{Config.MODEL_NAME} is not listed by {Config.API_PROVIDER}. "
-                    "Set DARKBROS_MODEL in .darkbros to a model available to your account.",
-                    Config.colors.ERROR_BORDER,
-                )
-                return False
-            self.ui.console.print("[green]API key verified.[/green]")
+            candidate_client = LLMClient(api_key, self.ui)
+            model_response = candidate_client.client.models.list()
+            available_models = set()
+            for model in getattr(model_response, "data", []):
+                model_id = getattr(model, "id", None)
+                if model_id:
+                    available_models.add(model_id)
+                    if model_id.startswith("models/"):
+                        available_models.add(model_id.removeprefix("models/"))
+            if available_models and (
+                Config.API_PROVIDER == "groq" or Config.MODEL_NAME not in available_models
+            ):
+                chosen_model = self._select_model(available_models)
+                if not chosen_model:
+                    self.llm_client = None
+                    return False
+                Config.MODEL_NAME = chosen_model
+                os.environ["DARKBROS_MODEL"] = chosen_model
+                set_key(Config.ENV_FILE, "DARKBROS_MODEL", chosen_model)
+            self.llm_client = candidate_client
+            self.ui.console.print(f"[green]API key verified. Using model: {Config.MODEL_NAME}[/green]")
             time.sleep(1.5)
             return True
         except openai.AuthenticationError:
-            self.ui.display_message("Error", "The provided API key is invalid.", "red")
-            if self.ui.get_input("Re-configure? (y/n)").lower() in ['y', 'yes']: return self._configure_key()
+            self.llm_client = None
+            masked_preview = f"{api_key[:4]}... ({len(api_key)} chars)" if len(api_key) > 4 else f"({len(api_key)} chars)"
+            self.ui.display_message(
+                "Error",
+                f"The provided {Config.PROVIDER_DISPLAY_NAME} API key [{masked_preview}] is invalid.",
+                "red",
+            )
+            if self.ui.get_input("Re-configure? (Y/n)").strip().lower() in ('', 'y', 'yes'):
+                if self._configure_key(allow_provider_selection=False):
+                    return self._setup()
             return False
         except Exception as e:
+            self.llm_client = None
             self.ui.display_message("Error", f"Failed to initialize API client: {e}", "red")
+            self.ui.get_input("\nPress Enter to return")
             return False
 
-    def _configure_key(self) -> bool:
+    def _select_model(self, available_models: set[str]) -> str:
+        """Display available models from the provider and let the user choose one."""
+        models = sorted(available_models)
+        if not models:
+            return Config.MODEL_NAME
+
+        default_choice = (
+            Config.MODEL_NAME
+            if Config.MODEL_NAME in available_models
+            else next(
+                (
+                    m
+                    for m in models
+                    if not m.startswith(("whisper-", "canopylabs/orpheus", "meta-llama/llama-prompt-guard"))
+                ),
+                models[0],
+            )
+        )
+        lines = []
+        for idx, model_id in enumerate(models, start=1):
+            tag = " [dim](Current)[/dim]" if model_id == default_choice else ""
+            lines.append(f"[bold bright_red][{idx}][/bold bright_red] {model_id}{tag}")
+
+        self.ui.console.print(
+            Panel(
+                Text.from_markup("\n".join(lines)),
+                title=f"[bold white]Available {Config.PROVIDER_DISPLAY_NAME} Models[/bold white]",
+                border_style=Config.colors.INFO_BORDER,
+                padding=(1, 2),
+            )
+        )
+        raw = self.ui.get_input(
+            f"Choose model (1-{len(models)}, Enter for {default_choice})"
+        ).strip()
+        if not raw:
+            return default_choice
+        if raw.isdigit():
+            pos = int(raw) - 1
+            if 0 <= pos < len(models):
+                return models[pos]
+        if raw in available_models:
+            return raw
+        self.ui.display_message("Warning", "Invalid model selection.", "yellow")
+        self.ui.get_input("\nPress Enter to return")
+        return ""
+
+    _PROVIDER_MENU_ORDER = ("groq", "gemini", "claude", "openai", "openrouter", "deepseek", "grok")
+
+    def _select_provider(self) -> str:
+        """Let the user choose an API provider from the supported list."""
+        lines = []
+        for idx, key in enumerate(self._PROVIDER_MENU_ORDER, start=1):
+            info = PROVIDERS[key]
+            default_tag = " [dim](Default)[/dim]" if key == DEFAULT_PROVIDER else ""
+            lines.append(
+                f"[bold bright_red][{idx}][/bold bright_red] {info['display_name']}{default_tag} "
+                f"[dim]({info['api_key_name']})[/dim]"
+            )
+        lines.append("[bold bright_red][8][/bold bright_red] Exit")
+        self.ui.console.print(
+            Panel(
+                Text.from_markup("\n".join(lines)),
+                title="[bold white]Select API Provider[/bold white]",
+                border_style=Config.colors.INFO_BORDER,
+                padding=(1, 2),
+            )
+        )
+        raw = self.ui.get_input("Choose provider (1-8, Enter for Groq)").strip().lower()
+        if not raw:
+            return DEFAULT_PROVIDER
+        if raw in ("8", "exit"):
+            return ""
+        if raw.isdigit():
+            pos = int(raw) - 1
+            if 0 <= pos < len(self._PROVIDER_MENU_ORDER):
+                return self._PROVIDER_MENU_ORDER[pos]
+        if raw in PROVIDERS:
+            return raw
+        self.ui.display_message("Warning", "Invalid provider selection.", "yellow")
+        time.sleep(1)
+        return ""
+
+    def _read_masked_input(self, prompt: str, mask: str = "*") -> str:
+        """Read a masked secret from the terminal, returning None if cancelled with Ctrl+C or Esc."""
+        if os.name == "nt" and sys.stdin is sys.__stdin__:
+            import msvcrt
+
+            while msvcrt.kbhit():
+                msvcrt.getwch()
+
+            chars = []
+            sys.stdout.write(prompt)
+            sys.stdout.flush()
+            while True:
+                ch = msvcrt.getwch()
+                if ch in ("\r", "\n"):
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
+                    return "".join(chars)
+                if ch in ("\x03", "\x1b"):
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
+                    return None
+                if ch in ("\x08", "\x7f"):
+                    if chars:
+                        chars.pop()
+                        sys.stdout.write("\b \b")
+                        sys.stdout.flush()
+                elif ch in ("\x00", "\xe0"):
+                    msvcrt.getwch()
+                elif ord(ch) >= 32:
+                    chars.append(ch)
+                    sys.stdout.write(mask)
+                    sys.stdout.flush()
+
+        try:
+            return pwinput(prompt=prompt, mask=mask)
+        except (KeyboardInterrupt, EOFError):
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            return None
+
+    def _configure_key(self, allow_provider_selection: bool = True) -> bool:
         self.ui.clear_screen()
         self.ui.display_banner()
+
+        if allow_provider_selection:
+            selected_provider = self._select_provider()
+            if not selected_provider:
+                return False
+        else:
+            selected_provider = Config.API_PROVIDER
+
+        settings = resolve_provider(selected_provider, os.getenv("DARKBROS_MODEL"))
         self.ui.display_message(
             "API Key Configuration",
-            f"Provider: {Config.PROVIDER_DISPLAY_NAME}\n"
-            f"Model: {Config.MODEL_NAME}\n"
-            f"Key variable: {Config.API_KEY_NAME}\n"
-            "Enter the API key from this provider.",
+            f"Provider: {settings['display_name']}\n"
+            f"Model: {settings['model_name']}\n"
+            f"Key variable: {settings['api_key_name']}\n"
+            "Enter the API key from this provider (Ctrl+C or Esc to cancel).",
             "green",
         )
-        # pwinput needs standard colorama codes for its prompt
-        api_key = pwinput(prompt=f"{colorama.Fore.YELLOW}╚═> {colorama.Fore.WHITE}Paste key: {colorama.Style.RESET_ALL}", mask='*')
-
-        if not api_key:
-            self.ui.display_message("Error", "No API key entered.", "red")
+        raw_key = self._read_masked_input(
+            f"{colorama.Fore.YELLOW}╚═> {colorama.Fore.WHITE}Paste key: {colorama.Style.RESET_ALL}",
+            mask="*",
+        )
+        if raw_key is None:
+            self.ui.display_message("Cancelled", "API key configuration cancelled.", "yellow")
+            time.sleep(0.8)
             return False
 
-        set_key(Config.ENV_FILE, Config.API_KEY_NAME, api_key)
-        self.ui.display_message("Success", f"API key saved to {Config.ENV_FILE}. Please restart the application.", "green")
-        sys.exit(0)
+        api_key = raw_key.strip()
+        if not api_key:
+            self.ui.display_message("Error", "No API key entered.", "red")
+            time.sleep(1)
+            return False
+
+        set_key(Config.ENV_FILE, settings["api_key_name"], api_key)
+        set_key(Config.ENV_FILE, "DARKBROS_PROVIDER", selected_provider)
+        os.environ[settings["api_key_name"]] = api_key
+        os.environ["DARKBROS_PROVIDER"] = selected_provider
+        Config.apply_provider(selected_provider, os.getenv("DARKBROS_MODEL"))
+        self.llm_client = None
+
+        self.ui.display_message(
+            "Success",
+            f"{settings['display_name']} API key saved to {Config.ENV_FILE}.",
+            "green",
+        )
+        time.sleep(1.2)
+        return True
 
     def _start_chat(self):
         if not self.llm_client and not self._setup():
@@ -705,29 +1138,27 @@ class ChatApp:
             return
 
         self.ui.clear_screen()
-        self.ui.display_message("System", "The signal is open. Type '/help' for commands.", Config.colors.SYSTEM_TEXT)
+        self.ui.display_message("System", f"18+ | {self.llm_client.tone_status()}\nType '/help' for commands.", Config.colors.SYSTEM_TEXT)
 
         while True:
             prompt = self.ui.get_input("\nYou")
             if not prompt: continue
 
-            if prompt.lower() == '/exit': break
-            elif prompt.lower() == '/new':
+            command = prompt.strip().lower()
+            if command == '/exit': break
+            elif command == '/new':
                 self.ui.clear_screen()
                 self.llm_client.clear_history()
                 continue
-            elif prompt.lower() == '/help':
-                self.ui.display_message(
-                    "Commands",
-                    "  /new      - Wipe this conversation and begin again\n"
-                    "  Project checks and local lab actions require approval\n"
-                    "  Local training lab is limited to 127.0.0.1\n"
-                    "  /exit     - Leave the session",
-                    Config.colors.SYSTEM_TEXT,
-                )
+            elif command == '/help':
+                self.ui.display_help(self.llm_client.tone_status())
                 continue
             
-            # Key change: Pass the stream generator directly to the new UI method
+            status = self.llm_client.tone_command(prompt)
+            if status is not None:
+                self.ui.display_message("Tone", status, Config.colors.SYSTEM_TEXT)
+                continue
+
             stream = self.llm_client.get_response(prompt)
             self.ui.display_markdown_message("Darkbros", stream)
 
@@ -742,7 +1173,7 @@ Darkbros is a dark fictional conversational persona developed by [bold]Supabros[
 
 
 [bold yellow]Key Features:[/bold yellow]
-  • Dark, direct character voice with naturally blunt language.
+  • 18+ chat with strong language, dirty jokes and gallows humor.
   • Eerie atmosphere for fictional stories and roleplay.
   • Approval-gated local security training lab.
   • Defensive learning, remediation, and report-writing support.
@@ -775,6 +1206,9 @@ Darkbros is a dark fictional conversational persona developed by [bold]Supabros[
                 elif choice == '2': self._configure_key()
                 elif choice == '3': self._about_us()
                 elif choice == '4': break
+                elif choice.strip().lower() == '/help':
+                    self.ui.display_help()
+                    self.ui.get_input("Press Enter to return")
                 else:
                     self.ui.display_message("Warning", "Invalid option, please try again.", "yellow")
                     time.sleep(1)
