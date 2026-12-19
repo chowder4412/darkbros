@@ -191,17 +191,23 @@ DARKBROS_PROVIDER=grok
 XAI_API_KEY=your_xai_api_key
 ```
 
-Grok (xAI) is the default provider. The startup banner shows the active provider, model, and API-key variable to configure.
+Groq is the default provider. The startup banner shows the active provider, preferred model, and API-key variable.
 
 Supported providers and defaults:
 
 | `DARKBROS_PROVIDER` | Default model | Key variable |
 | --- | --- | --- |
+| `groq` | `openai/gpt-oss-120b` | `GROQ_API_KEY` |
+| `gemini` | `gemini-2.5-flash` | `GEMINI_API_KEY` |
+| `claude` | `claude-sonnet-4-20250514` | `ANTHROPIC_API_KEY` |
+| `openai` | `gpt-4o` | `OPENAI_API_KEY` |
 | `openrouter` | `deepseek/deepseek-chat-v3-0324:free` | `OPENROUTER_API_KEY` |
 | `deepseek` | `deepseek-flash` | `DEEPSEEK_API_KEY` |
 | `grok` | `grok-4.7` | `XAI_API_KEY` |
 
-Set `DARKBROS_MODEL` to override a default with a model ID available to your account. On startup, Darkbros checks the selected model against the provider's model catalog. The OpenRouter default is a free DeepSeek route; its availability and rate limits can change. Native DeepSeek requests disable thinking mode so the existing tool-calling flow can be used.
+**Start Chat** fetches the active provider's model catalog with its configured key. Select a number or enter a model ID from that catalog. Press Enter to use the highlighted choice. Darkbros remembers the selection separately for each provider, using settings such as `DARKBROS_MODEL_GEMINI`. Existing `DARKBROS_MODEL` values still work as a fallback until you configure or select a model for that provider. Some catalog entries may require additional access or support only non-chat APIs.
+
+The OpenRouter picker only shows text models in your key's catalog with zero listed prompt and completion prices and no listed per-request or reasoning charge. OpenRouter's account requirements and rate limits still apply.
 
 For compatibility with existing installs, a key stored as `Darkbros-API` in `.darkbros` is still accepted as a fallback.
 
@@ -270,6 +276,26 @@ From a source checkout, replace `darkbros` with `python Darkbros.py`. The import
 
 The summary separates new, still reported and no-longer-reported findings. A skipped package or SARIF report without a successful invocation is marked as incomplete and cannot clear earlier findings. “No longer reported” still needs verification. Runtime testing is outside this import. A successful import exits with `0`, including when findings are present. A failed import exits with `2`.
 
+### Record a defensive retest
+
+Use `darkbros --audit-findings` to get a finding ID. Link it to a full Git commit ID and a regression test using the exact `classname::name` from your JUnit report. Run the test in your own test environment or CI, then import its JUnit XML evidence:
+
+```text
+darkbros --link-fix FINDING_ID FULL_COMMIT_ID "test_access::test_standard_user_denied" --audit-scope main-python
+darkbros --record-retest FINDING_ID retest.xml FULL_COMMIT_ID staging --audit-scope main-python
+darkbros --audit-findings --audit-scope main-python
+```
+
+Use the same scope and project directory as the original import. A pytest run can export its results with `--junit-xml=retest.xml`. The import records the selected test’s outcome, environment, timestamp and report SHA-256. Successful recording returns exit code `0` even for a failed test. A new fix starts without evidence and preserves the previous fix’s history.
+
+Darkbros checks that the supplied revision matches the linked fix. The report’s provenance and deployment identity still depend on the CI job or reviewer supplying it. A passing test covers the behavior it asserts. See the [implementation plan](docs/fix-verification-plan.md).
+
+### Apply a reviewed patch
+
+From your Git worktree, run `darkbros --apply-patch fix.patch` or enter `/apply-patch fix.patch` at the main menu or in chat. Darkbros checks the patch, shows its full text, and asks before applying it. Git applies it to the working tree. You can review the diff, run your project tests, and record retest evidence after committing the fix.
+
+For a complete walkthrough, see [Verify a TLS configuration fix](docs/tls-retest-demo.md).
+
 ### :shield: Security learning lab
 
 Darkbros can manage one fixed OWASP Juice Shop training container through Docker. It does not accept arbitrary images, shell commands, URLs, or target hosts, and it does not run vulnerability scans. Each start, status, stop, or reset request requires approval. The container uses an internal Docker network, binds only to `127.0.0.1:3000`, has no host mounts, drops Linux capabilities, and is recreated without persistent container data on reset. It does not have outbound network access through its lab network.
@@ -282,7 +308,9 @@ docker pull bkimminich/juice-shop@sha256:9e437b456e444ff001d1663e4f6f05c796fe02f
 
 Darkbros will not download images automatically. Ask Darkbros to start the local lab; when running, it is available at `http://127.0.0.1:3000`. Use it for hands-on practice, and share findings or logs in chat for explanation, defensive analysis, and report drafting. Bug bounty scope and program rules must be followed; this local lab manager does not authorize or test external targets.
 
-Every approved or declined tool action is recorded in `~/.darkbros-audit.jsonl` (the user's home directory). The operation and status are logged, not source contents or command output. Tool results are sent to the configured AI provider.
+Approved and declined project checks and lab operations are recorded in `~/.darkbros-audit.jsonl`. The log records the operation and status. After a project check or lab operation, Darkbros previews the detailed result and asks whether to send it to the configured AI provider. Declining sends only a short outcome. Known provider key values are masked in the preview. Review it for other sensitive data before sharing.
+
+Project checks inherit a reduced environment that omits credential variables. Tests still run with your account's filesystem permissions, so use trusted project code. For a Python audit that makes no API calls, use `darkbros --audit FILE`.
 
 ---
 

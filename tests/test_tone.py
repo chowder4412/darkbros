@@ -64,6 +64,7 @@ class ToneTests(unittest.TestCase):
         app = ChatApp.__new__(ChatApp)
         app.ui = self.ui
         app.llm_client = self.client
+        app._setup = Mock(return_value=True)
         self.ui.get_input.side_effect = ["/help", "/dirty", "/humor 6", "/tone", "hello", "/exit"]
         self.ui.display_markdown_message.side_effect = lambda title, stream: list(stream)
         create = self.client.client.chat.completions.create

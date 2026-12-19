@@ -1,5 +1,7 @@
 """Provider endpoints and model defaults for Darkbros."""
 
+from decimal import Decimal, InvalidOperation
+
 DEFAULT_PROVIDER = "groq"
 
 PROVIDERS = {
@@ -49,6 +51,36 @@ PROVIDERS = {
 }
 
 LEGACY_API_KEY_NAME = "Darkbros-API"
+
+
+def model_setting_name(provider_name):
+    return f"DARKBROS_MODEL_{provider_name.strip().upper()}"
+
+
+def openrouter_free_model_ids(models):
+    """Select text model IDs with explicit zero token prices and no request fee."""
+    result = set()
+    for model in models:
+        if not isinstance(model, dict):
+            continue
+        model_id = model.get("id")
+        pricing = model.get("pricing")
+        if not isinstance(model_id, str) or not model_id or not isinstance(pricing, dict):
+            continue
+        architecture = model.get("architecture")
+        if isinstance(architecture, dict) and any(
+            isinstance(modalities, list) and "text" not in modalities
+            for modalities in (architecture.get("input_modalities"), architecture.get("output_modalities"))
+        ):
+            continue
+        try:
+            charges = (pricing.get("prompt"), pricing.get("completion"),
+                       pricing.get("request", "0"), pricing.get("internal_reasoning", "0"))
+            if all(Decimal(str(charge)).is_zero() for charge in charges):
+                result.add(model_id)
+        except InvalidOperation:
+            continue
+    return result
 
 
 def resolve_provider(provider_name, model_override=None):

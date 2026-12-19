@@ -2,13 +2,20 @@
 
 from contextlib import closing
 from dataclasses import dataclass, field
+import hashlib
 import json
 from pathlib import Path
 import re
 import sqlite3
+import xml.etree.ElementTree as ET
 
 
 MAX_REPORT_BYTES = 16 * 1024 * 1024
+
+
+def _finding_id(scanner, key):
+    identity = json.dumps([scanner, key]).encode()
+    return hashlib.sha256(identity).hexdigest()[:20]
 
 
 @dataclass
@@ -166,7 +173,7 @@ def import_audit_reports(paths, scope, database):
                     "INSERT INTO audit_runs (scope, scanner, complete, findings, notes) VALUES (?, ?, ?, ?, ?)",
                     (scope, key, snapshot.complete, json.dumps(current), json.dumps(snapshot.notes)),
                 )
-                summaries.append((snapshot, previous is not None, new, repeated, [before[k] for k in sorted(absent)]))
+                summaries.append((snapshot, previous is not None, new, repeated, {k: before[k] for k in sorted(absent)}))
     except (sqlite3.Error, ValueError) as error:
         print(f"Could not save audit snapshots: {_display(error)}")
         return 2
@@ -186,9 +193,9 @@ def import_audit_reports(paths, scope, database):
             print(f"  {note}")
         for keys, group in ((new, "New" if comparable else "Reported"), (repeated, "Still reported")):
             for key in sorted(keys):
-                print(f"  [{group}] {snapshot.findings[key]}")
-        for finding in absent:
-            print(f"  [No longer reported] {finding}")
+                print(f"  [{group}] {snapshot.findings[key]} ({_finding_id(snapshot.key, key)})")
+        for key, finding in absent.items():
+            print(f"  [No longer reported] {finding} ({_finding_id(snapshot.key, key)})")
         if not snapshot.complete and comparable:
             print("  Missing findings were not evaluated because this report is incomplete.")
 
@@ -198,3 +205,142 @@ def import_audit_reports(paths, scope, database):
             print(f"{category} — no report imported in this run.")
     print("Runtime — not assessed. A finding no longer reported is not a verified fix.")
     return 0
+
+
+class _JUnitTreeBuilder(ET.TreeBuilder):
+    def doctype(self, name, public_id, system_id):
+        raise ValueError("JUnit reports must not contain a document type declaration.")
+
+
+def _read_retest(path, selector):
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError("Provide a local JUnit report file.")
+    with path.open("rb") as report:
+        data = report.read(MAX_REPORT_BYTES + 1)
+    if len(data) > MAX_REPORT_BYTES:
+        raise ValueError("JUnit report exceeds the 16 MiB limit.")
+    root = ET.fromstring(data, parser=ET.XMLParser(target=_JUnitTreeBuilder()))
+    if root.tag not in {"testsuite", "testsuites"}:
+        raise ValueError("Expected a pytest-compatible JUnit XML report.")
+    classname, name = selector.split("::", 1)
+    cases = [
+        case for case in root.iter("testcase")
+        if case.get("classname", "") == classname and case.get("name") == name
+    ]
+    if len(cases) != 1:
+        raise ValueError("The report must contain exactly one matching test case.")
+    case = cases[0]
+    if set(case.attrib) & {"status", "result"} or any(
+        child.tag not in {"error", "failure", "skipped", "system-out", "system-err", "properties"}
+        for child in case
+    ):
+        raise ValueError("The matching test uses an unsupported JUnit outcome format.")
+    outcome = next((label for tag, label in (
+        ("error", "error"), ("failure", "failed"), ("skipped", "skipped"),
+    ) if case.find(tag) is not None), "passed")
+    return outcome, hashlib.sha256(data).hexdigest()
+
+
+def _commit_id(value):
+    if not re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", value):
+        raise ValueError("Use a full Git commit ID for the revision.")
+    return value.lower()
+
+
+def _known_findings(connection, scope):
+    findings = {}
+    for scanner, payload in connection.execute(
+        "SELECT scanner, findings FROM audit_runs WHERE scope = ? ORDER BY id DESC", (scope,)
+    ):
+        for key, description in json.loads(payload).items():
+            findings.setdefault(_finding_id(scanner, key), description)
+    return findings
+
+
+def manage_retests(database, scope, *, link=None, record=None):
+    """List findings, link a fix and test, or record one externally run test."""
+    try:
+        if not database.is_file():
+            raise ValueError("Import an audit report from this project directory first.")
+        if link:
+            finding, revision, selector = link
+            revision = _commit_id(revision)
+            separator = selector.partition("::")
+            if not separator[1] or not separator[2] or len(selector) > 500 or not selector.isprintable():
+                raise ValueError("Use a JUnit test selector in the form classname::name.")
+        elif record:
+            finding, report, revision, environment = record
+            revision = _commit_id(revision)
+            if not environment.strip() or not environment.isprintable() or len(environment) > 200:
+                raise ValueError("Provide a test environment name of at most 200 characters.")
+
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute("""CREATE TABLE IF NOT EXISTS audit_fixes (
+                id INTEGER PRIMARY KEY, scope TEXT NOT NULL, finding TEXT NOT NULL,
+                revision TEXT NOT NULL, test TEXT NOT NULL
+            )""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS audit_retests (
+                id INTEGER PRIMARY KEY, fix_id INTEGER NOT NULL REFERENCES audit_fixes(id),
+                environment TEXT NOT NULL, outcome TEXT NOT NULL, digest TEXT NOT NULL,
+                recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (fix_id, environment, digest)
+            )""")
+            connection.execute("BEGIN IMMEDIATE")
+            findings = _known_findings(connection, scope)
+            if not (link or record):
+                _show_retests(connection, scope, findings)
+                return 0
+            if finding not in findings:
+                raise ValueError("Finding ID unknown in this scope. Use --audit-findings to list IDs.")
+            latest = connection.execute(
+                """SELECT id, revision, test FROM audit_fixes
+                   WHERE scope = ? AND finding = ? ORDER BY id DESC LIMIT 1""", (scope, finding)
+            ).fetchone()
+            if link:
+                if not latest or latest[1:] != (revision, selector):
+                    connection.execute(
+                        "INSERT INTO audit_fixes (scope, finding, revision, test) VALUES (?, ?, ?, ?)",
+                        (scope, finding, revision, selector),
+                    )
+                message = f"Linked {finding} to commit {revision} and test {_display(selector)}."
+            else:
+                if not latest or latest[1] != revision:
+                    raise ValueError("The tested revision must match the currently linked fix commit.")
+                outcome, digest = _read_retest(report, latest[2])
+                entry = connection.execute(
+                    """INSERT OR IGNORE INTO audit_retests (fix_id, environment, outcome, digest)
+                       VALUES (?, ?, ?, ?)""", (latest[0], environment, outcome, digest)
+                )
+                message = (
+                    f"Recorded retest {outcome} for {finding}. Report SHA-256 {digest}"
+                    if entry.rowcount else "This report was already recorded for this fix and environment."
+                )
+    except (OSError, ValueError, sqlite3.Error, ET.ParseError) as error:
+        print(f"Could not process fix verification: {_display(error)}")
+        return 2
+    print(message)
+    return 0
+
+
+def _show_retests(connection, scope, findings):
+    print(f"Findings in scope {_display(scope)} (includes previously reported findings)")
+    if not findings:
+        print("No findings in this scope.")
+    for finding, description in sorted(findings.items()):
+        print(f"{finding}  {description}")
+        fixes = connection.execute(
+            """SELECT id, revision, test FROM audit_fixes
+               WHERE scope = ? AND finding = ? ORDER BY id DESC""", (scope, finding)
+        )
+        for index, (fix_id, revision, test) in enumerate(fixes):
+            label = "Current fix" if index == 0 else "Previous fix"
+            print(f"  {label} {revision}  {_display(test)}")
+            evidence = connection.execute(
+                """SELECT environment, outcome, digest, recorded_at FROM audit_retests
+                   WHERE fix_id = ? ORDER BY id DESC""", (fix_id,)
+            ).fetchall()
+            if not evidence:
+                print("    No retest evidence recorded.")
+            for environment, outcome, digest, recorded_at in evidence:
+                print(f"    {outcome} | {_display(environment)} | {recorded_at} UTC | SHA-256 {digest}")

@@ -12,9 +12,13 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from local_lab import LabOperationError, operation_plan, run_local_lab
-from audit_reports import import_audit_reports
+from audit_reports import import_audit_reports, manage_retests
+from patch_operations import apply_local_patch
 from project_audit import audit_files
-from provider_config import DEFAULT_PROVIDER, LEGACY_API_KEY_NAME, PROVIDERS, resolve_provider
+from provider_config import (
+    DEFAULT_PROVIDER, LEGACY_API_KEY_NAME, PROVIDERS, model_setting_name,
+    openrouter_free_model_ids, resolve_provider,
+)
 from rich.console import Console
 from rich.panel import Panel
 from rich.markdown import Markdown
@@ -50,9 +54,10 @@ _SOURCE_LAUNCH = __name__ == "__main__" and not getattr(sys, "frozen", False)
 _ENV_FILE = ".darkbros" if _SOURCE_LAUNCH else os.path.expanduser("~/.darkbros")
 load_dotenv(dotenv_path=_ENV_FILE)
 try:
+    _configured_provider = os.getenv("DARKBROS_PROVIDER", DEFAULT_PROVIDER)
     _PROVIDER_SETTINGS = resolve_provider(
-        os.getenv("DARKBROS_PROVIDER", DEFAULT_PROVIDER),
-        os.getenv("DARKBROS_MODEL"),
+        _configured_provider,
+        os.getenv(model_setting_name(_configured_provider), os.getenv("DARKBROS_MODEL")),
     )
 except ValueError as error:
     sys.exit(str(error))
@@ -337,6 +342,11 @@ def run_app_operation(ui, command, argument):
 
 
 CHAT_APP_PACKAGES = ("Git.Git", "Microsoft.VisualStudioCode", "Microsoft.PowerToys")
+PROJECT_ENV_KEYS = {
+    "PATH", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "WINDIR",
+    "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
+    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TERM",
+}
 
 
 class UI:
@@ -437,6 +447,8 @@ class UI:
         section("Local tools")
         guide.append("From your shell, run darkbros --audit app.py to review Python source offline.\n")
         guide.append("Use darkbros --import-audit REPORT to save pip-audit or SARIF findings locally.\n")
+        guide.append("Use darkbros --audit-findings to list finding IDs and retest evidence.\n")
+        command("/apply-patch FILE", "Preview and apply a local Git patch after approval.")
         guide.append('In chat, try "Audit app.py", "Run the unit tests", or "Install VS Code".\n')
         command("/download ID", "Download an installer with WinGet.")
         command("/install ID", "Install a WinGet package by exact ID.")
@@ -465,7 +477,7 @@ class UI:
                 Text(
                     f"{details}\n\n"
                     "The action and its status will be recorded in the local audit log. "
-                    "Tool results will be sent to the configured AI provider."
+                    "You can review detailed output before deciding whether to share it with the AI provider."
                 ),
                 title=f"[bold yellow]{title}[/bold yellow]",
                 border_style=Config.colors.WARNING_BORDER,
@@ -542,6 +554,7 @@ CONTENT
 
 TOOLS
 - Act as a software engineering and defensive security assistant. Debug from evidence, propose focused patches and tests, and distinguish findings from hypotheses in security reports. Never claim a suggested change was applied.
+- For a saved patch selected by the user, explain /apply-patch. After they run it, you can offer the existing project checks. Keep diagnostics and security evidence literal. In casual /dark chat, a short gallows-humor aside can follow the actionable facts.
 - When the user explicitly asks to install or download Git, Visual Studio Code, or PowerToys, or to launch Notepad, propose the matching Windows action with manage_developer_app. Wait for the tool result. For other apps or an interactive shell, explain the appropriate manual command. Never retry a declined action unless the user requests it again.
 - For local project checks, use run_project_check when useful. It supports Git status/diff checks, Python syntax compilation, Python source review, and unittest discovery in the current project.
 - For hands-on learning, manage_local_lab only controls the fixed OWASP Juice Shop image. It uses a Docker internal network, binds only to 127.0.0.1, has no host mounts, drops capabilities, and accepts no user-supplied commands, images, or targets.
@@ -646,6 +659,34 @@ TOOLS
         self.profanity = 10
         self.history = [self._system_message()]
 
+    def list_models(self, api_key):
+        """Return model IDs from the active provider and authenticated client."""
+        if Config.API_PROVIDER == "claude":
+            options = {
+                "headers": {"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+                "timeout": 20,
+            }
+            seen_cursors = set()
+            models = set()
+            while True:
+                page = self.client.get("/models", cast_to=dict, options=options)
+                models.update(item["id"] for item in page.get("data", []) if item.get("id"))
+                if not page.get("has_more"):
+                    return models
+                cursor = page.get("last_id")
+                if not cursor or cursor in seen_cursors:
+                    raise ValueError("Invalid model catalog pagination.")
+                seen_cursors.add(cursor)
+                options = {**options, "query": {"after_id": cursor}}
+        if Config.API_PROVIDER == "openrouter":
+            catalog = self.client.get("/models/user", cast_to=dict, options={"timeout": 20})
+            return openrouter_free_model_ids(catalog.get("data", []))
+
+        models = {model.id for model in self.client.models.list(timeout=20) if model.id}
+        if Config.API_PROVIDER == "gemini":
+            return {model.removeprefix("models/") for model in models}
+        return models
+
     def _system_message(self):
         voice = self.MODES[self.mode]
         if self.mode != "serious":
@@ -700,6 +741,8 @@ TOOLS
                 request_options = {}
                 if Config.EXTRA_BODY:
                     request_options["extra_body"] = Config.EXTRA_BODY
+                if Config.API_PROVIDER not in {"claude", "openai"}:
+                    request_options["temperature"] = 0.7
                 response = self.client.chat.completions.create(
                     model=Config.MODEL_NAME,
                     messages=self.history,
@@ -709,7 +752,6 @@ TOOLS
                         if actions_requested < self.MAX_TOOL_ACTIONS_PER_TURN
                         else "none"
                     ),
-                    temperature=0.7,
                     **request_options,
                 )
                 assistant_message = response.choices[0].message
@@ -834,6 +876,27 @@ TOOLS
             result += warning
         return result
 
+    def _share_tool_output(self, action, state, summary, output):
+        result = self._record_tool_result(action, state, f"{summary}\n{output}".strip())
+        key_names = {LEGACY_API_KEY_NAME, *(provider["api_key_name"] for provider in PROVIDERS.values())}
+        private_values = {os.getenv(name, "") for name in key_names}
+        for value in sorted(private_values, key=len, reverse=True):
+            if len(value) >= 8:
+                result = result.replace(value, "[redacted]")
+        result = "".join(
+            char if char.isprintable() or char in "\t\n" else " " for char in result
+        )
+        if len(result) > self.MAX_TOOL_OUTPUT_CHARS:
+            result = result[:self.MAX_TOOL_OUTPUT_CHARS] + "\n[output truncated]"
+        self.ui.display_message(
+            f"Output preview for {Config.PROVIDER_DISPLAY_NAME}",
+            result,
+            Config.colors.INFO_BORDER if state == "completed" else Config.colors.ERROR_BORDER,
+        )
+        if self.ui.get_input("Share this output with the AI provider? (y/N)").strip().lower() in {"y", "yes"}:
+            return result
+        return f"{summary} Detailed output was kept local at the user's request."
+
     def _manage_local_lab(self, arguments: dict) -> str:
         if not isinstance(arguments, dict) or set(arguments) != {"operation"}:
             raise ValueError("Lab arguments must contain only an operation.")
@@ -854,21 +917,9 @@ TOOLS
         try:
             result = run_local_lab(operation)
         except LabOperationError as error:
-            result = self._record_tool_result(action, "failed", str(error))
-            self.ui.display_message(
-                "Local lab operation failed",
-                result,
-                Config.colors.ERROR_BORDER,
-            )
-            return result
+            return self._share_tool_output(action, "failed", "Local lab operation failed.", str(error))
 
-        result = self._record_tool_result(action, "completed", result)
-        self.ui.display_message(
-            "Local lab operation complete",
-            result,
-            Config.colors.INFO_BORDER,
-        )
-        return result
+        return self._share_tool_output(action, "completed", "Local lab operation completed.", result)
 
     def _manage_developer_app(self, arguments):
         if not isinstance(arguments, dict) or set(arguments) != {"operation", "app"}:
@@ -929,15 +980,17 @@ TOOLS
             module_arguments = ["py_compile", *relative_files]
             if check == "audit_python":
                 output = StringIO()
-                details = "Review Python source locally and send only the review notes to the provider.\n"
+                details = "Review Python source locally and preview the notes before sharing.\n"
                 details += f"Working directory: {working_directory}\nFiles: {relative_files!r}"
                 action = "project_check:audit_python"
                 if not self._approve_tool_operation(action, "Approve Python source review", details):
                     return "The user declined the source review."
                 paths = [Path(working_directory) / path for path in relative_files]
                 exit_code = audit_files(paths, output=output, root=working_directory)
-                result = output.getvalue()[:self.MAX_TOOL_OUTPUT_CHARS]
-                return self._record_tool_result(action, "failed" if exit_code == 2 else "completed", result)
+                return self._share_tool_output(
+                    action, "failed" if exit_code == 2 else "completed",
+                    f"Source review exit code: {exit_code}.", output.getvalue(),
+                )
         elif check == "run_unittest":
             if files:
                 raise ValueError("run_unittest does not accept file paths.")
@@ -957,6 +1010,8 @@ TOOLS
         details = (
             f"{command_display}\n\nWorking directory: {working_directory}"
         )
+        if check == "run_unittest":
+            details += "\nTest discovery runs project code with your account's permissions. Use trusted projects."
         action = "project_check:" + check
         if not self._approve_tool_operation(
             action,
@@ -969,8 +1024,12 @@ TOOLS
             result = subprocess.run(
                 command,
                 cwd=working_directory,
-                capture_output=True,
+                env={name: value for name, value in os.environ.items() if name.upper() in PROJECT_ENV_KEYS},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 text=True,
+                errors="replace",
                 timeout=120,
                 check=False,
             )
@@ -978,44 +1037,16 @@ TOOLS
             output = error.stdout or ""
             if isinstance(output, bytes):
                 output = output.decode(errors="replace")
-            if len(output) > self.MAX_TOOL_OUTPUT_CHARS:
-                output = output[:self.MAX_TOOL_OUTPUT_CHARS] + "\n[output truncated]"
-            result = f"Project check timed out after 120 seconds.\n{output}"
-            result = self._record_tool_result(action, "failed", result)
-            self.ui.display_message(
-                "Project check timed out",
-                result,
-                Config.colors.ERROR_BORDER,
-            )
-            return result
+            return self._share_tool_output(action, "failed", "Project check timed out after 120 seconds.", output)
         except OSError as error:
-            result = f"Could not start the project check: {error}"
-            result = self._record_tool_result(action, "failed", result)
-            self.ui.display_message(
-                "Project check failed",
-                result,
-                Config.colors.ERROR_BORDER,
-            )
-            return result
+            return self._share_tool_output(action, "failed", "Could not start the project check.", str(error))
 
-        output = "\n".join(part for part in (result.stdout, result.stderr) if part).strip()
-        if not output:
-            output = "(no output)"
-        if len(output) > self.MAX_TOOL_OUTPUT_CHARS:
-            output = output[:self.MAX_TOOL_OUTPUT_CHARS] + "\n[output truncated]"
-
-        check_result = f"Exit code: {result.returncode}\n{output}"
-        check_result = self._record_tool_result(
+        return self._share_tool_output(
             action,
             "completed" if result.returncode == 0 else "failed",
-            check_result,
+            f"Exit code: {result.returncode}.",
+            result.stdout.strip() or "(no output)",
         )
-        self.ui.display_message(
-            "Project check complete" if result.returncode == 0 else "Project check failed",
-            check_result,
-            Config.colors.INFO_BORDER if result.returncode == 0 else Config.colors.ERROR_BORDER,
-        )
-        return check_result
 
 # This is the complete ChatApp class. Replace your old one with this.
 class ChatApp:
@@ -1058,44 +1089,49 @@ class ChatApp:
 
         try:
             self.ui.console.print("[magenta]Verifying API key...[/magenta]")
-            candidate_client = LLMClient(api_key, self.ui)
-            model_response = candidate_client.client.models.list()
-            available_models = set()
-            for model in getattr(model_response, "data", []):
-                model_id = getattr(model, "id", None)
-                if model_id:
-                    available_models.add(model_id)
-                    if model_id.startswith("models/"):
-                        available_models.add(model_id.removeprefix("models/"))
-            if available_models and (
-                Config.API_PROVIDER == "groq" or Config.MODEL_NAME not in available_models
-            ):
-                chosen_model = self._select_model(available_models)
-                if not chosen_model:
-                    self.llm_client = None
-                    return False
-                Config.MODEL_NAME = chosen_model
-                os.environ["DARKBROS_MODEL"] = chosen_model
-                set_key(Config.ENV_FILE, "DARKBROS_MODEL", chosen_model)
+            candidate_client = self.llm_client
+            if candidate_client is None or candidate_client.client.api_key != api_key:
+                candidate_client = LLMClient(api_key, self.ui)
+            available_models = candidate_client.list_models(api_key)
+            if not available_models:
+                message = (
+                    "OpenRouter returned no eligible free text models for this key."
+                    if Config.API_PROVIDER == "openrouter"
+                    else "This provider returned no models for this key."
+                )
+                self.ui.display_message("Model catalog", message, "yellow")
+                self.ui.get_input("Press Enter to return")
+                return False
+            chosen_model = self._select_model(available_models)
+            if not chosen_model:
+                return False
+            setting = model_setting_name(Config.API_PROVIDER)
+            if os.getenv(setting) != chosen_model:
+                set_key(Config.ENV_FILE, setting, chosen_model)
+                os.environ[setting] = chosen_model
+            if candidate_client is self.llm_client and Config.MODEL_NAME != chosen_model:
+                candidate_client.clear_history()
+            Config.MODEL_NAME = chosen_model
             self.llm_client = candidate_client
             self.ui.console.print(f"[green]API key verified. Using model: {Config.MODEL_NAME}[/green]")
             time.sleep(1.5)
             return True
         except openai.AuthenticationError:
             self.llm_client = None
-            masked_preview = f"{api_key[:4]}... ({len(api_key)} chars)" if len(api_key) > 4 else f"({len(api_key)} chars)"
             self.ui.display_message(
                 "Error",
-                f"The provided {Config.PROVIDER_DISPLAY_NAME} API key [{masked_preview}] is invalid.",
+                f"The {Config.PROVIDER_DISPLAY_NAME} API key was rejected.",
                 "red",
             )
             if self.ui.get_input("Re-configure? (Y/n)").strip().lower() in ('', 'y', 'yes'):
                 if self._configure_key(allow_provider_selection=False):
                     return self._setup()
             return False
-        except Exception as e:
+        except (openai.APIError, OSError, ValueError, TypeError) as error:
             self.llm_client = None
-            self.ui.display_message("Error", f"Failed to initialize API client: {e}", "red")
+            status_code = getattr(error, "status_code", None)
+            detail = f"HTTP {status_code}" if status_code else type(error).__name__
+            self.ui.display_message("Error", f"Could not load the {Config.PROVIDER_DISPLAY_NAME} model catalog ({detail}).", "red")
             self.ui.get_input("\nPress Enter to return")
             return False
 
@@ -1117,15 +1153,19 @@ class ChatApp:
                 models[0],
             )
         )
-        lines = []
+        lines = Text()
         for idx, model_id in enumerate(models, start=1):
-            tag = " [dim](Current)[/dim]" if model_id == default_choice else ""
-            lines.append(f"[bold bright_red][{idx}][/bold bright_red] {model_id}{tag}")
+            lines.append(f"[{idx}]", style="bold bright_red")
+            lines.append(f" {model_id}")
+            if model_id == default_choice:
+                lines.append(" (Enter default)", style="dim")
+            lines.append("\n")
 
         self.ui.console.print(
             Panel(
-                Text.from_markup("\n".join(lines)),
-                title=f"[bold white]Available {Config.PROVIDER_DISPLAY_NAME} Models[/bold white]",
+                lines,
+                title=f"[bold white]Available {Config.PROVIDER_DISPLAY_NAME} "
+                      f"{'Free ' if Config.API_PROVIDER == 'openrouter' else ''}Models[/bold white]",
                 border_style=Config.colors.INFO_BORDER,
                 padding=(1, 2),
             )
@@ -1232,11 +1272,12 @@ class ChatApp:
         else:
             selected_provider = Config.API_PROVIDER
 
-        settings = resolve_provider(selected_provider, os.getenv("DARKBROS_MODEL"))
+        setting = model_setting_name(selected_provider)
+        settings = resolve_provider(selected_provider, os.getenv(setting))
         self.ui.display_message(
             "API Key Configuration",
             f"Provider: {settings['display_name']}\n"
-            f"Model: {settings['model_name']}\n"
+            "Choose a model from this provider when you start chat.\n"
             f"Key variable: {settings['api_key_name']}\n"
             "Enter the API key from this provider (Ctrl+C or Esc to cancel).",
             "green",
@@ -1257,10 +1298,12 @@ class ChatApp:
             return False
 
         set_key(Config.ENV_FILE, settings["api_key_name"], api_key)
+        set_key(Config.ENV_FILE, setting, settings["model_name"])
         set_key(Config.ENV_FILE, "DARKBROS_PROVIDER", selected_provider)
         os.environ[settings["api_key_name"]] = api_key
+        os.environ[setting] = settings["model_name"]
         os.environ["DARKBROS_PROVIDER"] = selected_provider
-        Config.apply_provider(selected_provider, os.getenv("DARKBROS_MODEL"))
+        Config.apply_provider(selected_provider, settings["model_name"])
         self.llm_client = None
 
         self.ui.display_message(
@@ -1276,6 +1319,15 @@ class ChatApp:
         if not parts:
             return False
         command = parts[0].lower()
+        if command == "/apply-patch":
+            path = parts[1] if len(parts) == 2 else ""
+            if path.startswith('"') and path.endswith('"'):
+                path = path[1:-1]
+            if path:
+                self.apply_patch_file(path)
+            else:
+                self.ui.display_message("Local patch", "Usage: /apply-patch FILE", Config.colors.INFO_BORDER)
+            return True
         if command not in {"/download", "/install", "/run", "/terminal"}:
             return False
 
@@ -1284,8 +1336,15 @@ class ChatApp:
         self.ui.display_message("Local operation", result, Config.colors.INFO_BORDER)
         return True
 
+    def apply_patch_file(self, path):
+        return apply_local_patch(
+            path, Path.cwd(),
+            show=lambda message: self.ui.display_message("Local patch", message, Config.colors.INFO_BORDER),
+            approve=lambda: self.ui.get_input("Apply this patch? (y/N)").strip().lower() in {"y", "yes"},
+        )
+
     def _start_chat(self):
-        if not self.llm_client and not self._setup():
+        if not self._setup():
             return
 
         if not self.llm_client:
@@ -1383,18 +1442,30 @@ def main():
     )
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--audit", nargs="+", metavar="PYTHON_FILE", help="Review Python files offline.")
+    operation.add_argument("--apply-patch", metavar="FILE", help="Preview and apply a local Git patch.")
     operation.add_argument("--import-audit", nargs="+", metavar="REPORT", help="Import pip-audit JSON or SARIF.")
+    operation.add_argument("--audit-findings", action="store_true", help="List findings and retest evidence.")
+    operation.add_argument("--link-fix", nargs=3, metavar=("FINDING", "COMMIT", "TEST"),
+                           help="Link a finding to a fix commit and JUnit test (classname::name).")
+    operation.add_argument("--record-retest", nargs=4, metavar=("FINDING", "REPORT", "COMMIT", "ENVIRONMENT"),
+                           help="Record the result of the linked test from JUnit XML.")
     parser.add_argument("--audit-scope", metavar="NAME", help="Compare imports for the same branch and scan scope.")
     args = parser.parse_args()
-    if args.audit_scope is not None and not args.import_audit:
-        parser.error("--audit-scope requires --import-audit")
-    if args.import_audit:
+    report_operation = args.import_audit or args.audit_findings or args.link_fix or args.record_retest
+    if args.audit_scope is not None and not report_operation:
+        parser.error("--audit-scope requires an audit report or retest operation")
+    if report_operation:
         scope = args.audit_scope if args.audit_scope is not None else "default"
         if not scope.strip():
             parser.error("--audit-scope must contain a name")
-        return import_audit_reports(args.import_audit, scope, Path.cwd() / ".darkbros-findings.sqlite3")
+        database = Path.cwd() / ".darkbros-findings.sqlite3"
+        if args.import_audit:
+            return import_audit_reports(args.import_audit, scope, database)
+        return manage_retests(database, scope, link=args.link_fix, record=args.record_retest)
     if args.audit:
         return audit_files(args.audit)
+    if args.apply_patch:
+        return ChatApp().apply_patch_file(args.apply_patch)
     if not _SOURCE_LAUNCH:
         Config.PROJECT_ROOT = os.getcwd()
     ChatApp().run()
