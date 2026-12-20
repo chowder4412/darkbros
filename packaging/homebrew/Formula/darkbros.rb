@@ -1,8 +1,8 @@
 class Darkbros < Formula
   desc "Terminal chat client for compatible language model providers"
   homepage "https://github.com/chowder4412/darkbros"
-  url "https://github.com/chowder4412/darkbros/archive/refs/tags/v0.1.0.tar.gz"
-  sha256 "f9489212a47c76600416b533e6cfe88db14ea116175647fec1d314d34ac6b5d5"
+  url "https://github.com/chowder4412/darkbros/archive/refs/tags/v0.2.0.tar.gz"
+  sha256 "1dc84294ce1e586f86799e2a9dce89c9b490b93ea8b17726a14ebb6ca9367710"
   license "LicenseRef-PUOL-1.0"
 
   depends_on "python@3.12"
