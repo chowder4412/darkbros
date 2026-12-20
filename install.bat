@@ -49,6 +49,9 @@ echo To run Darkbros, run this command in this terminal:
 echo.
 echo python Darkbros.py
 echo.
+echo Install the published CLI with the pipx guide below.
+echo https://github.com/chowder4412/darkbros#install-the-terminal-command-from-pypi
+echo.
 echo Don't forget to get your API key from OpenRouter or DeepSeek!
 echo ======================================
 pause

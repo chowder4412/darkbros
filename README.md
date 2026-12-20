@@ -121,9 +121,37 @@ brew install chowder4412/tap/darkbros
 darkbros
 ```
 
-#### Install the terminal command
+#### Install the terminal command from PyPI
 
-Install [pipx](https://pipx.pypa.io/stable/how-to/install-pipx.html), run `pipx ensurepath`, and reopen your terminal. From this repository's directory, run:
+**Windows.** Install Python 3.11 or newer if needed, then run these commands in Command Prompt or PowerShell.
+
+```cmd
+python -m pip install --user pipx
+python -m pipx ensurepath
+```
+
+If your Python installation uses the `py` launcher, replace `python` with `py` in both commands.
+
+**macOS.** If you use Homebrew, run `brew install pipx` followed by `pipx ensurepath`.
+
+**Linux.** Install pipx with your distribution's package manager, such as `sudo apt install pipx` on supported Ubuntu and Debian releases, then run `pipx ensurepath`. See the [official pipx installation guide](https://pipx.pypa.io/stable/how-to/install-pipx.html) for other distributions.
+
+Close and reopen your terminal so it picks up the new PATH. These commands work from any folder.
+
+```shell
+pipx --version
+pipx install darkbros
+darkbros --help
+darkbros
+```
+
+If Windows still says `'pipx' is not recognized`, try `python -m pipx --version`. If it prints a version, use `python -m pipx install darkbros`, rerun `python -m pipx ensurepath`, and open a fresh terminal before running `darkbros`.
+
+Use `pipx upgrade darkbros` to update or `pipx uninstall darkbros` to remove the command. Your provider settings remain in your home directory.
+
+#### Install a source checkout with pipx
+
+Run these commands from this repository's directory.
 
 ```shell
 pipx install .
@@ -136,11 +164,9 @@ Users with Git and pipx can install without cloning the repo themselves:
 pipx install "git+https://github.com/chowder4412/darkbros.git"
 ```
 
-Use `pipx uninstall darkbros` to remove the command. Your provider settings remain in your home directory.
-
 #### Windows installer
 
-Run `Darkbros-<version>-windows-x64-setup.exe` and open **Darkbros** from the Start menu. The installer includes the Python runtime. Git and Python project checks require the respective tools on your PATH. Uninstall Darkbros through Windows Settings.
+Download `Darkbros-<version>-windows-x64-setup.exe` from [GitHub Releases](https://github.com/chowder4412/darkbros/releases/latest), run it, then open **Darkbros** from the Start menu. The installer includes the Python runtime and needs no pipx setup. Git and Python project checks require the respective tools on your PATH. Uninstall Darkbros through Windows Settings.
 
 **Release build (2026-12-18).** The Windows installer bundles the terminal client and adds Start menu and optional desktop shortcuts. To rebuild it on Windows with x64 Python 3.11+ and Inno Setup 6 installed, run `python -m pip install -r requirements.txt pyinstaller`, then `powershell -File packaging/build-windows.ps1 -InnoCompiler "C:\path\to\ISCC.exe"`. Setup is written to `dist/`.
 

@@ -37,3 +37,5 @@ Copy `Formula/darkbros.rb` into the [tap repository](https://github.com/chowder4
 brew install chowder4412/tap/darkbros
 darkbros
 ```
+
+For the PyPI package and pipx setup on Windows, macOS, or Linux, see [Install the terminal command from PyPI](../../README.md#install-the-terminal-command-from-pypi).
